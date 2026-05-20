@@ -10,7 +10,6 @@ dependencies:
   - pandas
   - matplotlib
   - jupyter
-  - joblib
   - pip:
     - spikeinterface
     - plotly

@@ -11,11 +11,6 @@ import matplotlib.pyplot as plt
 from plotly.subplots import make_subplots
 import plotly.graph_objects as go
 from scipy.signal import filtfilt, butter, iirnotch
-from joblib import Parallel, delayed
-import json
-import os
-from datetime import datetime
-import tqdm
 
 from .data_loader import readMeta, SampRate, makeMemMapRaw, GainCorrectNI
 

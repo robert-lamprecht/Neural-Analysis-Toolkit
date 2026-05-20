@@ -115,3 +115,75 @@ def verify_units(shanks_data: Dict[int, Dict[int, Dict[str, Any]]], units_info: 
             print(f"  Unit {cluster_id:4d} | Depth {unit['depth']:7.1f} um | Spikes {n_spikes:8,d}")
     print("\n------------------------------------------------------")
     print(f"Verification complete. Total shanks found: {len(units_info['sh'].unique())}")
+
+
+
+def load_spikes_with_amps(data_dir, type='all'):
+    """
+    Load spike data, now including amplitudes for each spike.
+    """
+    data_dir = Path(data_dir)
+    
+    # Load all spike data files at once
+    spike_times = np.load(data_dir / 'spike_times.npy').flatten()
+    spike_clusters = np.load(data_dir / 'spike_clusters.npy').flatten()
+    spike_amplitudes = np.load(data_dir / 'amplitudes.npy').flatten() # Added this line
+    
+    units_sorted = load_units_by_shank_and_depth(data_dir, type)
+    
+    shanks_data = {}
+    for shank in range(1, 5):
+        shank_units = units_sorted[units_sorted['sh'] == shank]
+        
+        shank_data = {}
+        for _, unit in shank_units.iterrows():
+            cluster_id = unit['cluster_id']
+            depth = unit['depth']
+            
+            # Get spikes AND amplitudes for this unit
+            unit_mask = (spike_clusters == cluster_id)
+            unit_spikes = spike_times[unit_mask]
+            unit_amps = spike_amplitudes[unit_mask] # Added this line
+            
+            shank_data[cluster_id] = {
+                'spike_times': unit_spikes,
+                'amplitudes': unit_amps, # Added this field
+                'depth': depth,
+                'shank': shank,
+                'n_spikes': len(unit_spikes)
+            }
+        
+        shanks_data[shank] = shank_data
+    
+    return shanks_data, units_sorted
+
+
+def create_df_from_loaded_data(shanks_data: Dict, sRate: float = 30000.0) -> pd.DataFrame:
+    """Convert the shanks_data dictionary into a flat DataFrame for plotting and analysis.
+
+    Args:
+        shanks_data: Nested dict returned by load_spikes_with_amps.
+        sRate: Sampling rate in Hz. Defaults to 30000.0.
+
+    Returns:
+        DataFrame with columns: time_sample, time_sec, amplitude, depth_um, cluster_id, shank.
+    """
+    all_spikes_list = []
+    for shank_id, units_in_shank in shanks_data.items():
+        for cluster_id, unit_data in units_in_shank.items():
+            unit_df = pd.DataFrame({
+                'time_sample': unit_data['spike_times'],
+                'amplitude':   unit_data['amplitudes'],
+                'depth_um':    unit_data['depth'],
+                'cluster_id':  cluster_id,
+                'shank':       shank_id,
+            })
+            all_spikes_list.append(unit_df)
+
+    if not all_spikes_list:
+        return pd.DataFrame()
+
+    final_df = pd.concat(all_spikes_list, ignore_index=True)
+    final_df['time_sec'] = final_df['time_sample'] / sRate
+    return final_df
+

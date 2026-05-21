@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 import scipy.io
 from pathlib import Path
 
@@ -205,3 +206,124 @@ def plot_units_on_probe(
     fig.tight_layout()
     plt.show()
     return fig, axes
+
+
+def plot_unit_locations(
+    units_df: pd.DataFrame,
+    channel_map: ChannelMapLoader,
+    connected_only: bool = True,
+    dot_scale: float = 40.0,
+    color_by_group: bool = True,
+    figsize: tuple = (6, 8),
+    title: str = None,
+):
+    """Plot unit locations on a schematic of all shanks in a single figure.
+
+    Each shank is drawn as a rectangle based on the channel map geometry.
+    Units are shown as dots at the shank's centre x and their recorded depth.
+    Dot size scales with the number of units at the same depth on that shank.
+
+    Parameters
+    ----------
+    units_df : pd.DataFrame
+        Must contain 'depth' and 'sh'. Optional: 'group' ('good', 'mua').
+    channel_map : ChannelMapLoader
+        Used to determine shank geometry (x range, y range).
+    connected_only : bool
+        Use only connected channels to compute shank bounds. Default True.
+    dot_scale : float
+        Base size for unit dots. Dot area = dot_scale * n_units_at_depth.
+    color_by_group : bool
+        Colour units by 'good'/'mua' if the column exists. Default True.
+    figsize : tuple
+        Figure size. Default (6, 8).
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig, ax : matplotlib Figure and Axes
+    """
+    if units_df.empty:
+        print("units_df is empty. Cannot generate plot.")
+        return
+
+    chan_df = channel_map.get_connected() if connected_only else channel_map.df
+    shanks = sorted(chan_df['shank'].unique())
+
+    group_colors  = {'good': '#2196F3', 'mua': '#FF9800'}
+    default_color = '#E53935'   # red, matching the reference style
+    shank_padding = 10          # µm padding around electrode extents for the rectangle
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    for shank in shanks:
+        shank_chans = chan_df[chan_df['shank'] == shank]
+
+        x_min = shank_chans['x_coord'].min() - shank_padding
+        x_max = shank_chans['x_coord'].max() + shank_padding
+        y_min = shank_chans['y_coord'].min() - shank_padding
+        y_max = shank_chans['y_coord'].max() + shank_padding
+        x_centre = (x_min + x_max) / 2
+
+        # Draw shank outline
+        rect = mpatches.FancyBboxPatch(
+            (x_min, y_min), x_max - x_min, y_max - y_min,
+            boxstyle="round,pad=2", linewidth=1,
+            edgecolor='#BDBDBD', facecolor='#F5F5F5', zorder=1,
+        )
+        ax.add_patch(rect)
+
+        # Units on this shank
+        shank_units = units_df[units_df['sh'] == shank]
+        if shank_units.empty:
+            continue
+
+        # Scale dot by number of units at each depth
+        depth_counts = shank_units.groupby('depth').size().rename('count').reset_index()
+        shank_units = shank_units.merge(depth_counts, on='depth', how='left')
+
+        if color_by_group and 'group' in shank_units.columns:
+            for group, grp_df in shank_units.groupby('group'):
+                color = group_colors.get(group, default_color)
+                ax.scatter(
+                    np.full(len(grp_df), x_centre),
+                    grp_df['depth'],
+                    s=grp_df['count'] * dot_scale,
+                    c=color, zorder=3, alpha=0.85,
+                    edgecolors='white', linewidths=0.4,
+                    label=group if shank == shanks[0] else '_nolegend_',
+                )
+        else:
+            ax.scatter(
+                np.full(len(shank_units), x_centre),
+                shank_units['depth'],
+                s=shank_units['count'] * dot_scale,
+                c=default_color, zorder=3, alpha=0.85,
+                edgecolors='white', linewidths=0.4,
+                label='units' if shank == shanks[0] else '_nolegend_',
+            )
+
+        # Shank label above rectangle
+        ax.text(x_centre, y_max + 15, f"Shank {int(shank)}",
+                ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+    ax.set_ylabel("Depth (µm)", fontsize=11)
+    ax.set_xlabel("")
+    ax.set_xticks([])
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.spines['bottom'].set_visible(False)
+
+    handles, labels = ax.get_legend_handles_labels()
+    if handles:
+        ax.legend(fontsize=9, frameon=False, title="Unit type")
+
+    if title:
+        ax.set_title(title, fontsize=12)
+
+    ax.autoscale()
+    ax.set_aspect('equal')
+    fig.tight_layout()
+    plt.show()
+    return fig, ax

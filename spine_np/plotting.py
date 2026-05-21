@@ -9,6 +9,7 @@ def plot_drift_scatter(
     stack_spacing: float = 3.0,
     show_colorbar: bool = False,
     injury_time: float = None,
+    drug_time: float = None,
     shank_spacing: float = 50.0,
 ):
     """Generate a publication-ready drift scatter plot.
@@ -31,6 +32,8 @@ def plot_drift_scatter(
         Whether to show the amplitude colorbar. Default False.
     injury_time : float, optional
         Time (seconds) to mark with a vertical dashed line. Default None.
+    drug_time : float, optional
+        Time (seconds) to mark with a second vertical dashed line. Default None.
     shank_spacing : float
         Vertical gap (µm) between shank sections. Default 50.0.
 
@@ -115,9 +118,12 @@ def plot_drift_scatter(
     ax.scatter(x_minutes, y, c=spike_colors, s=2, alpha=0.5,
                marker='.', edgecolors='none', rasterized=True)
 
-    # --- Injury time marker ---
+    # --- Event markers ---
     if injury_time is not None:
         ax.axvline(x=injury_time / 60.0, color='black', linestyle='--',
+                   linewidth=1.5, alpha=0.8, zorder=10)
+    if drug_time is not None:
+        ax.axvline(x=drug_time / 60.0, color='steelblue', linestyle='--',
                    linewidth=1.5, alpha=0.8, zorder=10)
 
     # --- Axis limits ---

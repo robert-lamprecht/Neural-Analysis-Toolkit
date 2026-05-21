@@ -177,7 +177,7 @@ def build_condition_map(gate_boundaries, conditions=None, combine=None):
     return condition_map
 
 
-def filter_spikes_by_condition(shanks_data, condition_map, sRate):
+def filter_spikes_by_condition(shanks_data, condition_map, gate_boundaries):
     """Split shanks_data into per-condition dicts with spike times re-zeroed.
 
     Spike times are re-zeroed to the start of the condition's first window.
@@ -194,8 +194,9 @@ def filter_spikes_by_condition(shanks_data, condition_map, sRate):
         :func:`~spine_np.data_loading.load_spikes_with_amps`.
     condition_map : dict
         Output of :func:`build_condition_map`.
-    sRate : float
-        Sampling rate in Hz.
+    gate_boundaries : dict
+        Output of :func:`parse_gate_boundaries`. The sampling rate is
+        read directly from here so it is never hard-coded.
 
     Returns
     -------
@@ -203,6 +204,9 @@ def filter_spikes_by_condition(shanks_data, condition_map, sRate):
         ``{condition_name: shanks_data_filtered}`` — same nested structure
         as the input ``shanks_data``.
     """
+    # Pull sRate from g0 metadata (all gates share the same rate)
+    sRate = gate_boundaries[0]['sRate']
+    print(f"Using sRate from metadata: {sRate} Hz")
     result = {}
 
     for condition, windows in condition_map.items():

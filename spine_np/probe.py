@@ -115,9 +115,12 @@ def plot_units_on_probe(
 ):
     """Plot sorted units at their recording depths, one subplot per shank.
 
-    Channel positions from the channel map are shown as grey dots in the
-    background. Units (from Kilosort cluster_info) are overlaid coloured
-    by quality group if a 'group' column is present.
+    Each panel uses a schematic local coordinate system:
+      - x = 0 and x = 1  →  the two electrode columns (grey dots)
+      - x = 2            →  units (coloured dots, clearly separated)
+
+    This avoids the confusing three-column appearance caused by mixing
+    absolute x-coordinates when electrode columns are only ~32 µm apart.
 
     Parameters
     ----------
@@ -125,11 +128,11 @@ def plot_units_on_probe(
         DataFrame returned by load_units_by_shank_and_depth. Must contain
         'depth', 'sh'. Optional: 'group' (e.g. 'good', 'mua').
     channel_map : ChannelMapLoader, optional
-        If provided, channel positions are drawn as background reference.
+        If provided, electrode positions are drawn as grey reference dots.
     connected_only : bool
-        Only show connected channels in the background. Default True.
+        Only show connected channels. Default True.
     figsize : tuple, optional
-        Figure size. Defaults to (4 * n_shanks, 8).
+        Figure size. Defaults to (3 * n_shanks, 8).
 
     Returns
     -------
@@ -141,27 +144,36 @@ def plot_units_on_probe(
 
     shanks = sorted(units_df['sh'].unique())
     n_shanks = len(shanks)
-    figsize = figsize or (4 * n_shanks, 8)
+    figsize = figsize or (3 * n_shanks, 8)
 
     group_colors = {'good': '#2196F3', 'mua': '#FF9800'}
     default_color = '#9E9E9E'
+
+    # Fixed schematic x positions — independent of real probe coordinates
+    X_COL_A  = 0   # left electrode column
+    X_COL_B  = 1   # right electrode column (NP 2.0 has 2 cols per shank)
+    X_UNITS  = 2   # units plotted clearly to the right of the electrodes
 
     fig, axes = plt.subplots(1, n_shanks, figsize=figsize, sharey=False)
     if n_shanks == 1:
         axes = [axes]
 
     for ax, shank in zip(axes, shanks):
-        # --- Background channel positions ---
-        unit_x = 0.0  # default if no channel map
+
+        # --- Electrode columns (schematic) ---
         if channel_map is not None:
             chan_df = channel_map.get_connected() if connected_only else channel_map.df
             shank_chans = chan_df[chan_df['shank'] == shank]
+
             if not shank_chans.empty:
-                ax.scatter(shank_chans['x_coord'], shank_chans['y_coord'],
-                           c='#E0E0E0', s=30, zorder=1, label='Channels')
-                # Centre units at the midpoint of the electrode columns
-                # (e.g. for NP 2.0: x=0 and x=32 → midpoint = 16)
-                unit_x = shank_chans['x_coord'].mean()
+                # Map the two real x-coord values onto X_COL_A and X_COL_B
+                x_vals = sorted(shank_chans['x_coord'].unique())
+                x_map = {x_vals[i]: (X_COL_A if i == 0 else X_COL_B)
+                         for i in range(len(x_vals))}
+                local_x = shank_chans['x_coord'].map(x_map)
+                ax.scatter(local_x, shank_chans['y_coord'],
+                           c='#D0D0D0', s=25, zorder=1, label='Channels',
+                           edgecolors='none')
 
         # --- Units ---
         shank_units = units_df[units_df['sh'] == shank]
@@ -169,21 +181,22 @@ def plot_units_on_probe(
         if 'group' in shank_units.columns:
             for group, grp_df in shank_units.groupby('group'):
                 color = group_colors.get(group, default_color)
-                ax.scatter(np.full(len(grp_df), unit_x), grp_df['depth'],
-                           c=color, s=60, zorder=2, label=group, alpha=0.85,
-                           edgecolors='white', linewidths=0.5)
+                ax.scatter(np.full(len(grp_df), X_UNITS), grp_df['depth'],
+                           c=color, s=60, zorder=2, label=group, alpha=0.9,
+                           edgecolors='white', linewidths=0.4)
         else:
-            ax.scatter(np.full(len(shank_units), unit_x), shank_units['depth'],
-                       c=default_color, s=60, zorder=2, alpha=0.85,
-                       edgecolors='white', linewidths=0.5)
+            ax.scatter(np.full(len(shank_units), X_UNITS), shank_units['depth'],
+                       c=default_color, s=60, zorder=2, alpha=0.9,
+                       edgecolors='white', linewidths=0.4)
 
+        # --- Formatting ---
         ax.set_title(f"Shank {int(shank)}", fontsize=13, fontweight='bold')
         ax.set_ylabel("Depth (µm)" if ax is axes[0] else "")
-        ax.set_xlabel("")
-        ax.set_xticks([])
+        ax.set_xticks([X_COL_A, X_COL_B, X_UNITS])
+        ax.set_xticklabels(['Col A', 'Col B', 'Units'], fontsize=8)
+        ax.set_xlim(-0.5, 2.8)
         ax.spines['top'].set_visible(False)
         ax.spines['right'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)
 
         handles, labels = ax.get_legend_handles_labels()
         if labels:

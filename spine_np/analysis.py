@@ -38,11 +38,12 @@ def compute_firing_rates(split, condition_map):
             for cluster_id, unit_data in units.items():
                 n_spikes = unit_data['n_spikes']
                 records.append({
-                    'cluster_id':        cluster_id,
-                    'shank':             shank_id,
-                    'condition':         condition,
-                    'firing_rate_hz':    n_spikes / active_duration,
-                    'n_spikes':          n_spikes,
+                    'cluster_id':          cluster_id,
+                    'shank':               shank_id,
+                    'depth':               unit_data.get('depth', np.nan),
+                    'condition':           condition,
+                    'firing_rate_hz':      n_spikes / active_duration,
+                    'n_spikes':            n_spikes,
                     'active_duration_sec': active_duration,
                 })
 

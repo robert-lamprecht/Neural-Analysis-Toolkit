@@ -393,3 +393,278 @@ def plot_firing_rates(
     fig.tight_layout()
     plt.show()
     return fig, ax
+
+
+def plot_firing_rates_violin(
+    fr_df: pd.DataFrame,
+    condition_order: list = None,
+    min_firing_rate: float = 0.0,
+    figsize: tuple = (7, 5),
+    title: str = None,
+):
+    """Violin + box plot of firing rate distributions across conditions.
+
+    Parameters
+    ----------
+    fr_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_firing_rates`.
+    condition_order : list, optional
+        Order of conditions on x-axis.
+    min_firing_rate : float
+        Exclude units silent across all conditions. Default 0.0.
+    figsize : tuple
+        Figure size. Default (7, 5).
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    if condition_order is None:
+        condition_order = list(fr_df['condition'].unique())
+
+    pivot = (
+        fr_df.pivot_table(index='cluster_id', columns='condition',
+                          values='firing_rate_hz', aggfunc='mean')
+        .reindex(columns=condition_order)
+    )
+    if min_firing_rate > 0:
+        pivot = pivot[pivot.max(axis=1) >= min_firing_rate]
+
+    data  = [pivot[c].dropna().values for c in condition_order]
+    x     = np.arange(1, len(condition_order) + 1)
+    color = '#5C6BC0'
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    # Violin
+    parts = ax.violinplot(data, positions=x, showmeans=False,
+                          showmedians=False, showextrema=False)
+    for pc in parts['bodies']:
+        pc.set_facecolor(color)
+        pc.set_alpha(0.4)
+        pc.set_edgecolor('none')
+
+    # Narrow box on top of violin
+    ax.boxplot(
+        data, positions=x, widths=0.12, patch_artist=True,
+        medianprops=dict(color='white', linewidth=2),
+        boxprops=dict(facecolor=color, alpha=0.9),
+        whiskerprops=dict(color=color),
+        capprops=dict(color=color),
+        flierprops=dict(marker='o', markersize=2, alpha=0.3,
+                        markerfacecolor=color, markeredgecolor='none'),
+    )
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(condition_order, fontsize=11)
+    ax.set_ylabel("Firing rate (Hz)", fontsize=11)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+
+    n_units = len(pivot)
+    subtitle = f"n = {n_units} units"
+    ax.set_title(f"{title}\n{subtitle}" if title else subtitle, fontsize=11)
+
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
+
+
+def plot_fold_change(
+    fr_df: pd.DataFrame,
+    baseline_condition: str,
+    condition_order: list = None,
+    change_threshold: float = 1.5,
+    min_baseline_rate: float = 0.1,
+    unit_alpha: float = 0.2,
+    figsize: tuple = (7, 5),
+    title: str = None,
+):
+    """Spaghetti plot of firing rate fold-change relative to baseline.
+
+    Each unit is normalised to its baseline firing rate (baseline = 1).
+    Lines are coloured by direction of maximum change:
+    red = increased, blue = decreased, grey = unchanged.
+
+    Parameters
+    ----------
+    fr_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_firing_rates`.
+    baseline_condition : str
+        Condition used as the reference (fold-change denominator).
+    condition_order : list, optional
+        Order of conditions on x-axis.
+    change_threshold : float
+        Fold-change needed to call a unit increased/decreased.
+        Default 1.5 (≥1.5× or ≤1/1.5×).
+    min_baseline_rate : float
+        Exclude units with baseline firing rate below this (Hz) to avoid
+        division-by-near-zero artefacts. Default 0.1 Hz.
+    unit_alpha : float
+        Opacity of individual unit lines. Default 0.2.
+    figsize : tuple
+        Figure size. Default (7, 5).
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    if condition_order is None:
+        condition_order = list(fr_df['condition'].unique())
+
+    pivot = (
+        fr_df.pivot_table(index='cluster_id', columns='condition',
+                          values='firing_rate_hz', aggfunc='mean')
+        .reindex(columns=condition_order)
+        .dropna()
+    )
+    pivot = pivot[pivot[baseline_condition] >= min_baseline_rate]
+
+    # Fold change relative to baseline
+    fc = pivot.div(pivot[baseline_condition], axis=0)
+
+    # Classify by maximum deviation in non-baseline conditions
+    non_baseline = [c for c in condition_order if c != baseline_condition]
+    increased = fc[non_baseline].max(axis=1) >= change_threshold
+    decreased = fc[non_baseline].min(axis=1) <= 1.0 / change_threshold
+    unchanged = ~(increased | decreased)
+
+    palette = {
+        'increased': ('#EF5350', 'Increased'),
+        'decreased': ('#42A5F5', 'Decreased'),
+        'unchanged': ('#BDBDBD', 'Unchanged'),
+    }
+
+    x   = np.arange(len(condition_order))
+    fig, ax = plt.subplots(figsize=figsize)
+
+    for key in ['unchanged', 'decreased', 'increased']:
+        mask          = {'increased': increased, 'decreased': decreased,
+                         'unchanged': unchanged}[key]
+        color, label  = palette[key]
+        sub           = fc[mask]
+        if sub.empty:
+            continue
+        for _, row in sub.iterrows():
+            ax.plot(x, row.values, color=color, alpha=unit_alpha,
+                    linewidth=0.8, zorder=1)
+        mean_fc = sub.mean()
+        sem_fc  = sub.sem()
+        ax.plot(x, mean_fc.values, color=color, linewidth=2.5,
+                zorder=3, label=f"{label} (n={len(sub)})")
+        ax.fill_between(x, mean_fc - sem_fc, mean_fc + sem_fc,
+                        color=color, alpha=0.2, zorder=2)
+
+    # Reference line at y=1 (no change from baseline)
+    ax.axhline(1.0, color='black', linestyle='--', linewidth=1,
+               alpha=0.5, zorder=0)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(condition_order, fontsize=11)
+    ax.set_ylabel(f"Fold change vs {baseline_condition}", fontsize=11)
+    ax.set_xlim(-0.3, len(condition_order) - 0.7)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.legend(fontsize=9, frameon=False)
+
+    n_units = len(fc)
+    subtitle = f"n = {n_units} units  |  threshold ×{change_threshold}"
+    ax.set_title(f"{title}\n{subtitle}" if title else subtitle, fontsize=11)
+
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
+
+
+def plot_firing_rate_heatmap(
+    fr_df: pd.DataFrame,
+    condition_order: list = None,
+    min_firing_rate: float = 0.0,
+    figsize: tuple = (6, 10),
+    title: str = None,
+):
+    """Heatmap of z-scored firing rates, units sorted by shank then depth.
+
+    Each row is one unit. Colour represents how that unit's firing rate
+    deviates from its own mean across conditions (z-score), so colour
+    reflects relative change rather than absolute rate.
+    Shank boundaries are marked with horizontal lines.
+
+    Parameters
+    ----------
+    fr_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_firing_rates`.
+        Must contain 'shank' and 'depth' columns.
+    condition_order : list, optional
+        Order of conditions on x-axis.
+    min_firing_rate : float
+        Exclude units with max firing rate below this. Default 0.0.
+    figsize : tuple
+        Figure size. Default (6, 10).
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    if condition_order is None:
+        condition_order = list(fr_df['condition'].unique())
+
+    meta = (
+        fr_df[['cluster_id', 'shank', 'depth']]
+        .drop_duplicates('cluster_id')
+        .set_index('cluster_id')
+    )
+    pivot = (
+        fr_df.pivot_table(index='cluster_id', columns='condition',
+                          values='firing_rate_hz', aggfunc='mean')
+        .reindex(columns=condition_order)
+    )
+    if min_firing_rate > 0:
+        pivot = pivot[pivot.max(axis=1) >= min_firing_rate]
+
+    # Sort by shank then depth (high depth = dorsal = top of heatmap)
+    pivot = pivot.join(meta).sort_values(['shank', 'depth'], ascending=[True, False])
+    shank_col = pivot.pop('shank').values
+    pivot.pop('depth')
+
+    # Z-score each unit across conditions
+    z = pivot.sub(pivot.mean(axis=1), axis=0).div(
+        pivot.std(axis=1).replace(0, 1), axis=0
+    )
+
+    fig, ax = plt.subplots(figsize=figsize)
+    im = ax.imshow(z.values, aspect='auto', cmap='RdBu_r',
+                   vmin=-2, vmax=2, interpolation='none')
+
+    # Shank boundary lines + labels
+    for i in range(1, len(shank_col)):
+        if shank_col[i] != shank_col[i - 1]:
+            ax.axhline(i - 0.5, color='black', linewidth=1.5, zorder=5)
+
+    for shank in sorted(set(shank_col)):
+        idx = np.where(shank_col == shank)[0]
+        ax.text(len(condition_order) - 0.4, idx.mean(),
+                f"Sh {int(shank)}", va='center', ha='left',
+                fontsize=8, fontweight='bold', clip_on=False)
+
+    ax.set_xticks(range(len(condition_order)))
+    ax.set_xticklabels(condition_order, fontsize=11)
+    ax.set_ylabel("Units  (shank → depth,  dorsal → ventral)", fontsize=10)
+    ax.set_yticks([])
+
+    cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.12)
+    cbar.set_label("Z-scored firing rate", fontsize=9)
+
+    n_units = len(pivot)
+    subtitle = f"n = {n_units} units"
+    ax.set_title(f"{title}\n{subtitle}" if title else subtitle, fontsize=11)
+
+    fig.tight_layout()
+    plt.show()
+    return fig, ax

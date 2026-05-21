@@ -152,12 +152,16 @@ def plot_units_on_probe(
 
     for ax, shank in zip(axes, shanks):
         # --- Background channel positions ---
+        unit_x = 0.0  # default if no channel map
         if channel_map is not None:
             chan_df = channel_map.get_connected() if connected_only else channel_map.df
             shank_chans = chan_df[chan_df['shank'] == shank]
             if not shank_chans.empty:
                 ax.scatter(shank_chans['x_coord'], shank_chans['y_coord'],
                            c='#E0E0E0', s=30, zorder=1, label='Channels')
+                # Centre units at the midpoint of the electrode columns
+                # (e.g. for NP 2.0: x=0 and x=32 → midpoint = 16)
+                unit_x = shank_chans['x_coord'].mean()
 
         # --- Units ---
         shank_units = units_df[units_df['sh'] == shank]
@@ -165,12 +169,13 @@ def plot_units_on_probe(
         if 'group' in shank_units.columns:
             for group, grp_df in shank_units.groupby('group'):
                 color = group_colors.get(group, default_color)
-                # x=0 centres all units on the shank axis
-                ax.scatter(np.zeros(len(grp_df)), grp_df['depth'],
-                           c=color, s=60, zorder=2, label=group, alpha=0.85)
+                ax.scatter(np.full(len(grp_df), unit_x), grp_df['depth'],
+                           c=color, s=60, zorder=2, label=group, alpha=0.85,
+                           edgecolors='white', linewidths=0.5)
         else:
-            ax.scatter(np.zeros(len(shank_units)), shank_units['depth'],
-                       c=default_color, s=60, zorder=2, alpha=0.85)
+            ax.scatter(np.full(len(shank_units), unit_x), shank_units['depth'],
+                       c=default_color, s=60, zorder=2, alpha=0.85,
+                       edgecolors='white', linewidths=0.5)
 
         ax.set_title(f"Shank {int(shank)}", fontsize=13, fontweight='bold')
         ax.set_ylabel("Depth (µm)" if ax is axes[0] else "")

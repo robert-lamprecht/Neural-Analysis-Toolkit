@@ -288,3 +288,108 @@ def plot_drift_by_shank(
     fig.tight_layout()
     plt.show()
     return fig, axes
+
+
+def plot_firing_rates(
+    fr_df: pd.DataFrame,
+    condition_order: list = None,
+    min_firing_rate: float = 0.0,
+    unit_alpha: float = 0.15,
+    unit_color: str = '#9E9E9E',
+    mean_color: str = '#E53935',
+    figsize: tuple = (7, 5),
+    title: str = None,
+    log_scale: bool = False,
+):
+    """Spaghetti plot of per-unit firing rates across conditions.
+
+    Each unit is drawn as a thin line connecting its firing rate across
+    conditions. A bold mean ± SEM trend line is overlaid.
+
+    Parameters
+    ----------
+    fr_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_firing_rates`.
+        Must contain columns: ``cluster_id``, ``condition``,
+        ``firing_rate_hz``.
+    condition_order : list, optional
+        Order in which conditions appear on the x-axis.
+        Defaults to the order they appear in the DataFrame.
+    min_firing_rate : float
+        Exclude units whose firing rate is below this threshold in ALL
+        conditions (useful for filtering silent units). Default 0.0.
+    unit_alpha : float
+        Opacity of individual unit lines. Default 0.15.
+    unit_color : str
+        Colour of individual unit lines. Default grey.
+    mean_color : str
+        Colour of the mean ± SEM line. Default red.
+    figsize : tuple
+        Figure size. Default (7, 5).
+    title : str, optional
+        Plot title.
+    log_scale : bool
+        Use a log y-axis. Useful when firing rates span orders of
+        magnitude. Default False.
+
+    Returns
+    -------
+    fig, ax : matplotlib Figure and Axes
+    """
+    if condition_order is None:
+        condition_order = list(fr_df['condition'].unique())
+
+    # Filter to conditions in order list
+    fr_df = fr_df[fr_df['condition'].isin(condition_order)].copy()
+
+    # Pivot so rows = units, columns = conditions
+    pivot = (
+        fr_df.pivot_table(index='cluster_id', columns='condition',
+                          values='firing_rate_hz', aggfunc='mean')
+        .reindex(columns=condition_order)
+    )
+
+    # Drop units that are silent across every condition
+    if min_firing_rate > 0:
+        pivot = pivot[pivot.max(axis=1) >= min_firing_rate]
+
+    x = np.arange(len(condition_order))
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    # --- Individual unit lines ---
+    for _, row in pivot.iterrows():
+        ax.plot(x, row.values, color=unit_color, alpha=unit_alpha,
+                linewidth=0.8, zorder=1)
+
+    # --- Mean ± SEM ---
+    means = pivot.mean(axis=0)
+    sems  = pivot.sem(axis=0)
+
+    ax.plot(x, means.values, color=mean_color, linewidth=2.5,
+            zorder=3, label='Mean')
+    ax.fill_between(x,
+                    means.values - sems.values,
+                    means.values + sems.values,
+                    color=mean_color, alpha=0.2, zorder=2, label='± SEM')
+
+    # --- Formatting ---
+    ax.set_xticks(x)
+    ax.set_xticklabels(condition_order, fontsize=11)
+    ax.set_ylabel("Firing rate (Hz)", fontsize=11)
+    ax.set_xlim(-0.3, len(condition_order) - 0.7)
+
+    if log_scale:
+        ax.set_yscale('log')
+
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.legend(fontsize=9, frameon=False)
+
+    n_units = len(pivot)
+    subtitle = f"n = {n_units} units"
+    ax.set_title(f"{title}\n{subtitle}" if title else subtitle, fontsize=11)
+
+    fig.tight_layout()
+    plt.show()
+    return fig, ax

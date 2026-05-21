@@ -151,21 +151,21 @@ def build_condition_map(gate_boundaries, conditions=None, combine=None):
     if combine:
         for new_name, gate_nums in combine.items():
             windows = []
-            gates_to_remove = []
+            names_to_remove = set()
             for gate_num in sorted(gate_nums):
                 if gate_num not in gate_boundaries:
                     print(f"Warning: g{gate_num} not found — skipping in combine.")
                     continue
                 b = gate_boundaries[gate_num]
                 windows.append((b['start_sec'], b['end_sec']))
-                # Track which individual conditions to remove
+                # Only remove the old individual entry if it has a different name
                 old_name = conditions.get(gate_num)
-                if old_name:
-                    gates_to_remove.append(old_name)
+                if old_name and old_name != new_name:
+                    names_to_remove.add(old_name)
 
             if windows:
                 condition_map[new_name] = windows
-                for old_name in gates_to_remove:
+                for old_name in names_to_remove:
                     condition_map.pop(old_name, None)
 
     print("\nCondition map:")

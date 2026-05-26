@@ -132,6 +132,10 @@ COND_COLORS = {
     'post_drug':   '#42A5F5',
 }
 
+# Three distinct colours used to link highlighted probe units to their waveforms.
+_HIGHLIGHT_COLORS = ['#E53935', '#1E88E5', '#43A047']
+_WAVEFORM_SEED    = 0   # change to get a different random draw of example units
+
 # Figure registry — (label, title, caption-key)
 # Figures 8 and 9 are combined on one page.
 _FIGURES = [
@@ -702,6 +706,180 @@ def _combined_probe_figure(response_df: pd.DataFrame) -> plt.Figure:
 
 
 # ===========================================================================
+# Figure 1 — Probe layout + example waveforms (combined page)
+# ===========================================================================
+
+def _fig1_combined(units_df: pd.DataFrame,
+                   channel_map,
+                   data_dir,
+                   seed: int = 0) -> plt.Figure:
+    """Probe schematic (left) with 3 random units highlighted, waveforms (right).
+
+    The three units share colours between the probe dot and the waveform
+    trace so the reader can instantly link location to waveform shape.
+    """
+    data_dir = Path(data_dir)
+    rng      = np.random.default_rng(seed)
+
+    # ── Sample 3 units ────────────────────────────────────────────────────
+    n_sample = min(3, len(units_df))
+    sampled  = units_df.sample(n=n_sample,
+                               random_state=int(rng.integers(2**31)))
+
+    # ── Load Kilosort template waveforms ─────────────────────────────────
+    templates  = np.load(data_dir / 'templates.npy')     # (n_tmpl, n_t, n_ch)
+    spike_clu  = np.load(data_dir / 'spike_clusters.npy').flatten()
+    spike_tmpl = np.load(data_dir / 'spike_templates.npy').flatten()
+
+    cluster_to_tmpl: dict[int, int] = {}
+    for cid in sampled['cluster_id'].values:
+        mask = spike_clu == cid
+        if mask.any():
+            cluster_to_tmpl[int(cid)] = int(np.bincount(spike_tmpl[mask]).argmax())
+
+    n_ch = templates.shape[2]
+    t_ms = np.arange(templates.shape[1]) / 30_000.0 * 1_000.0   # ms
+
+    # ── Depth-section labels (tip / middle / top, per shank) ─────────────
+    depth_section_map: dict[int, str] = {}
+    for shank, grp in units_df.groupby('sh'):
+        depths = grp['depth'].values
+        q33, q67 = np.quantile(depths, [1 / 3, 2 / 3])
+        for cid, d in zip(grp['cluster_id'].values, depths):
+            if d <= q33:
+                depth_section_map[int(cid)] = 'tip'
+            elif d <= q67:
+                depth_section_map[int(cid)] = 'middle'
+            else:
+                depth_section_map[int(cid)] = 'top'
+
+    # ── Colour assignment ─────────────────────────────────────────────────
+    highlight: dict[int, str] = {
+        int(row['cluster_id']): _HIGHLIGHT_COLORS[i]
+        for i, (_, row) in enumerate(sampled.iterrows())
+    }
+    highlighted_cids = set(highlight.keys())
+
+    # ── Figure layout: probe left (spans all rows), waveforms right ───────
+    fig = plt.figure(figsize=(10, 7.5))
+    gs  = gridspec.GridSpec(
+        3, 2, figure=fig,
+        width_ratios=[1.6, 1],
+        height_ratios=[1, 1, 1],
+        wspace=0.10, hspace=0.50,
+        left=0.04, right=0.97,
+        top=0.94, bottom=0.05,
+    )
+    ax_probe = fig.add_subplot(gs[:, 0])
+    wf_axes  = [fig.add_subplot(gs[i, 1]) for i in range(n_sample)]
+
+    # ── Probe schematic ───────────────────────────────────────────────────
+    # Shanks are drawn at schematic x = 0, 1, 2 … (avoids aspect-ratio
+    # issues from the true ~250 µm inter-shank spacing).
+    shanks    = sorted(units_df['sh'].unique())
+    max_depth = units_df['depth'].max()
+    sh_hw     = 0.22   # half-width of each shank rectangle in schematic units
+
+    for xi, shank in enumerate(shanks):
+        shank_units = units_df[units_df['sh'] == shank].copy()
+        depth_cnt   = shank_units.groupby('depth').size()
+
+        # Shank outline (plain rectangle — avoids aspect-unit issues of
+        # FancyBboxPatch rounding when x and y are in very different scales)
+        ax_probe.add_patch(FancyBboxPatch(
+            (xi - sh_hw, 0), 2 * sh_hw, max_depth,
+            boxstyle='square,pad=0',
+            linewidth=0.8, edgecolor='#BDBDBD', facecolor='#F5F5F5', zorder=1,
+        ))
+
+        # Background units — muted grey, size scales with co-located count
+        bg = shank_units[~shank_units['cluster_id'].isin(highlighted_cids)]
+        if not bg.empty:
+            s_bg = bg['depth'].map(depth_cnt).fillna(1).values * 20
+            ax_probe.scatter(
+                np.full(len(bg), xi), bg['depth'],
+                s=s_bg, c='#90A4AE', alpha=0.55, zorder=2, edgecolors='none',
+            )
+
+        # Highlighted units — coloured, prominent, white ring
+        hi = shank_units[shank_units['cluster_id'].isin(highlighted_cids)]
+        for _, row in hi.iterrows():
+            cid   = int(row['cluster_id'])
+            color = highlight[cid]
+            ax_probe.scatter(
+                xi, row['depth'],
+                s=170, c=color, alpha=1.0, zorder=5,
+                edgecolors='white', linewidths=2.5,
+            )
+
+        ax_probe.text(xi, max_depth * 1.06, f'Shank {int(shank)}',
+                      ha='center', va='bottom', fontsize=8.5,
+                      fontweight='bold', color='#263238')
+
+    ax_probe.set_xlim(-0.6, len(shanks) - 0.4)
+    ax_probe.set_ylim(-max_depth * 0.04, max_depth * 1.12)
+    ax_probe.set_ylabel('Depth from tip (µm)', fontsize=9)
+    ax_probe.set_xticks([])
+    ax_probe.spines['top'].set_visible(False)
+    ax_probe.spines['right'].set_visible(False)
+    ax_probe.spines['bottom'].set_visible(False)
+
+    legend_els = [
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='#90A4AE',
+               markersize=7, label=f'All units  (n = {len(units_df)})'),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='#555',
+               markersize=9, markeredgecolor='white', markeredgewidth=2,
+               label='Example units'),
+    ]
+    ax_probe.legend(handles=legend_els, fontsize=8, frameon=False,
+                    loc='lower right')
+
+    # ── Waveform panels ───────────────────────────────────────────────────
+    for ax_wf, (_, unit) in zip(wf_axes, sampled.iterrows()):
+        cid     = int(unit['cluster_id'])
+        shank   = int(unit['sh'])
+        color   = highlight[cid]
+        tmpl_id = cluster_to_tmpl.get(cid)
+
+        if tmpl_id is None:
+            ax_wf.set_visible(False)
+            continue
+
+        if 'ch' in unit.index and pd.notna(unit['ch']):
+            best_ch = min(int(unit['ch']), n_ch - 1)
+        else:
+            tmpl_all = templates[tmpl_id]
+            best_ch  = int(np.argmax(tmpl_all.max(axis=0) - tmpl_all.min(axis=0)))
+
+        waveform = templates[tmpl_id, :, best_ch]
+        ax_wf.plot(t_ms, waveform, color=color, linewidth=1.5)
+
+        # 1 ms scale bar — bottom right, in data coordinates
+        y_lo, y_hi = ax_wf.get_ylim()
+        y_span = y_hi - y_lo
+        sb_y   = y_lo + y_span * 0.10
+        sb_x1  = t_ms[-1] - 1.0
+        ax_wf.plot([sb_x1, t_ms[-1]], [sb_y, sb_y],
+                   color=color, linewidth=2.0,
+                   solid_capstyle='butt', clip_on=False)
+        ax_wf.text((sb_x1 + t_ms[-1]) / 2, sb_y - y_span * 0.04, '1 ms',
+                   ha='center', va='top', fontsize=7,
+                   color=color, clip_on=False)
+
+        depth_label = depth_section_map.get(cid, '')
+        ax_wf.set_title(f'Shank {shank}  ·  {depth_label}',
+                        fontsize=9, pad=5, color=color)
+
+        for spine in ax_wf.spines.values():
+            spine.set_visible(False)
+        ax_wf.set_xticks([])
+        ax_wf.set_yticks([])
+        ax_wf.grid(False)
+
+    return fig
+
+
+# ===========================================================================
 # Main pipeline
 # ===========================================================================
 
@@ -749,8 +927,8 @@ def main() -> None:
         # Page 2 — Contents
         _save(pdf, _contents_page(_FIGURES))
 
-        # Figure 1 / Page 3 — Unit locations
-        fig, _ = plot_unit_locations(units_df, channel_map)
+        # Figure 1 / Page 3 — Unit locations + example waveforms
+        fig = _fig1_combined(units_df, channel_map, DATA_DIR, seed=_WAVEFORM_SEED)
         _save(pdf, _make_figure_page(fig, 'Figure 1',
               'Distribution of Units Along Shanks', cap('unit_locations'), 3))
 

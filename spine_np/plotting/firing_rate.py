@@ -2957,3 +2957,5 @@ def plot_population_trajectory(
     fig.tight_layout()
     plt.show()
     return fig, ax
+
+

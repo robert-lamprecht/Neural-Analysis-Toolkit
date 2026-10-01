@@ -22,6 +22,55 @@ class ChannelMapLoader:
         self.file_path = Path(file_path)
         self._load()
 
+    @classmethod
+    def from_phy(cls, data_dir, name=None):
+        """Build a channel map from a Kilosort / phy output folder.
+
+        Reads ``channel_positions.npy``, ``channel_map.npy`` and a per-channel
+        shank array (``channel_shanks.npy`` or phy's ``channel_groups.npy``)
+        instead of a ``.mat`` file. Use this for recordings sorted without a
+        4-shank ``.mat`` map — e.g. single-shank recordings, where every
+        channel is on shank 0.
+
+        Parameters
+        ----------
+        data_dir : str or Path
+            Folder containing the sort output (e.g. the ``phy`` directory).
+        name : str, optional
+            Display name. Defaults to the parent folder name.
+
+        Returns
+        -------
+        ChannelMapLoader
+        """
+        data_dir = Path(data_dir)
+        positions = np.load(data_dir / 'channel_positions.npy')
+        chan_ids  = np.load(data_dir / 'channel_map.npy').flatten().astype(int)
+
+        shanks = None
+        for fname in ('channel_shanks.npy', 'channel_groups.npy'):
+            if (data_dir / fname).exists():
+                shanks = np.load(data_dir / fname).flatten()
+                break
+        if shanks is None:
+            shanks = np.zeros(len(chan_ids))
+
+        obj = cls.__new__(cls)
+        obj.file_path = data_dir
+        obj.df = pd.DataFrame({
+            'channel_id': chan_ids,
+            'connected':  True,                 # sorted channels are the used set
+            'x_coord':    positions[:, 0],
+            'y_coord':    positions[:, 1],
+            'shank':      shanks,
+        })
+        obj.name = name or data_dir.parent.name
+
+        print(f"Loaded channel map : {obj.name} (from phy output)")
+        print(f"Total channels     : {len(obj.df)}")
+        print(f"Shanks             : {sorted(obj.df['shank'].unique().astype(int).tolist())}")
+        return obj
+
     def _load(self):
         if not self.file_path.exists():
             raise FileNotFoundError(f"Channel map file not found: {self.file_path}")

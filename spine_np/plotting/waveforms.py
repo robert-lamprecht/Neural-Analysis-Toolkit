@@ -157,6 +157,185 @@ def plot_example_waveforms(
     return fig, axes
 
 
+def plot_waveform_stability(
+    examples,
+    title=None,
+    colors=None,
+    scale_uv=None,
+    figsize=None,
+):
+    """Baseline vs post-injury waveforms for example units, one column each.
+
+    Each unit's channels are laid out by their probe position (like Phy's
+    waveform view). Lines are mean waveforms, shading is ± 1 SD.
+
+    Parameters
+    ----------
+    examples : list of dict
+        One dict per unit with keys ``cluster_id``, ``category``,
+        ``baseline_rate_hz``, ``post_rate_hz``, ``depth``, ``positions``
+        (n_channels × 2 µm), ``waveforms`` (output of
+        :func:`~spine_np.analysis.extract_condition_waveforms` with
+        ``'baseline'`` and ``'post'`` keys) and ``similarity``; ``zone`` and
+        ``amp_ratio`` (post / baseline peak-to-peak) are optional. Channels
+        are drawn at their probe positions (columns by x, true y spacing).
+    title : str, optional
+        Figure title.
+    colors : dict, optional
+        ``{'baseline': ..., 'post': ...}``. Default grey and red.
+    scale_uv : float, optional
+        Vertical scale bar (µV). Default: a round number near 1/3 of the
+        largest waveform.
+    figsize : tuple, optional
+        Default ``(3.2 * n_units, 5.2)``.
+
+    Returns
+    -------
+    fig, axes
+    """
+    if colors is None:
+        colors = {'baseline': '#616161', 'post': '#D7301F'}
+    n = len(examples)
+    if figsize is None:
+        figsize = (3.2 * n, 5.2)
+    fig, axes = plt.subplots(1, n, figsize=figsize, squeeze=False)
+    axes = axes[0]
+
+    for ax, ex in zip(axes, examples):
+        wf, t = ex['waveforms'], ex['waveforms']['t_ms']
+        pos = np.asarray(ex['positions'], dtype=float)
+        means = {c: wf[c].mean(axis=0) for c in ('baseline', 'post')}
+        sds = {c: wf[c].std(axis=0) for c in ('baseline', 'post')}
+        ptp = max(np.ptp(means[c], axis=1).max() for c in means)
+
+        # True probe layout: one column per x position, vertical offset in
+        # proportion to the real y spacing (gaps where channels are skipped)
+        xs = np.unique(pos[:, 0])
+        ys = np.unique(pos[:, 1])
+        pitch = np.diff(ys).min() if len(ys) > 1 else 1.0
+        col_w = (t[-1] - t[0]) * 1.15
+        row_h = ptp * 0.75
+        for ci in range(len(pos)):
+            x0 = np.searchsorted(xs, pos[ci, 0]) * col_w
+            y0 = (pos[ci, 1] - ys.min()) / pitch * row_h
+            for cond in ('baseline', 'post'):
+                m, s = means[cond][ci], sds[cond][ci]
+                ax.fill_between(t + x0, y0 + m - s, y0 + m + s,
+                                color=colors[cond], alpha=0.18, lw=0)
+                ax.plot(t + x0, y0 + m, color=colors[cond], lw=1.3)
+
+        # Scale bars: 1 ms and scale_uv µV, bottom-left
+        sb = scale_uv or float(max(10, round(ptp / 3, -1)))
+        x_sb, y_sb = t[0], -ptp * 0.9
+        ax.plot([x_sb, x_sb + 1], [y_sb, y_sb], color='black', lw=1.5)
+        ax.plot([x_sb, x_sb], [y_sb, y_sb + sb], color='black', lw=1.5)
+        ax.text(x_sb + 0.5, y_sb - ptp * 0.08, '1 ms', ha='center', va='top', fontsize=8)
+        ax.text(x_sb - 0.15, y_sb + sb / 2, f'{sb:g} µV', ha='right', va='center',
+                fontsize=8, rotation=90)
+
+        zone = f" ({ex['zone']})" if ex.get('zone') else ''
+        ax.set_title(f"Unit {ex['cluster_id']} · {ex['category']}\n"
+                     f"{ex['baseline_rate_hz']:.2g} → {ex['post_rate_hz']:.2g} Hz  ·  "
+                     f"{ex['depth']:.0f} µm{zone}\n"
+                     f"waveform r = {ex['similarity']:.2f}"
+                     + (f"  ·  amplitude × {ex['amp_ratio']:.2f}" if 'amp_ratio' in ex else ''),
+                     fontsize=9)
+        ax.axis('off')
+
+    handles = [plt.Line2D([], [], color=colors['baseline'], lw=2, label='Baseline'),
+               plt.Line2D([], [], color=colors['post'], lw=2, label='Post-injury')]
+    fig.legend(handles=handles, loc='lower center', ncol=2, frameon=False,
+               fontsize=10, bbox_to_anchor=(0.5, -0.02))
+    if title:
+        fig.suptitle(title, fontsize=12)
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    plt.show()
+    return fig, axes
+
+
+def plot_waveform_stability_summary(
+    stability_df,
+    r_col='r_peak',
+    show_references=False,
+    title=None,
+    color='#D7301F',
+    figsize=(13, 4.6),
+):
+    """Waveform similarity across injury for every unit.
+
+    A: histogram of r between each unit's mean baseline and mean post-injury
+       waveform (number of units per bin), with the median marked.
+    B: r against the amplitude ratio (post / baseline, log2 scale) for each
+       unit; tracked, healthy units sit near r = 1 and ratio = 1.
+
+    Parameters
+    ----------
+    stability_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_waveform_stability`.
+    r_col : str
+        ``'r_peak'`` (default; largest-amplitude channel only) or ``'r'``
+        (whole channel block). Used in both panels.
+    show_references : bool
+        Overlay ``r_split`` (two halves of baseline) and ``r_neighbour``
+        (nearest other unit) in panel A, as outlines. Default False.
+    title : str, optional
+        Figure title.
+    color : str
+        Colour for the units. Default red.
+    figsize : tuple
+        Default (13, 4.6).
+
+    Returns
+    -------
+    fig, (ax_hist, ax_scatter)
+    """
+    df = stability_df.dropna(subset=[r_col])
+    r = df[r_col].values
+    fig, (ax, ax_s) = plt.subplots(1, 2, figsize=figsize, gridspec_kw={'width_ratios': [1.2, 1]})
+
+    bins = np.linspace(-1, 1, 41)
+    ax.hist(r, bins=bins, color=color, edgecolor='white', linewidth=0.5)
+    med = np.median(r)
+    ax.axvline(med, color='black', ls='--', lw=1.2)
+    ax.text(med, 0.97, f" median r = {med:.2f}", transform=ax.get_xaxis_transform(),
+            ha='right' if med > 0.5 else 'left', va='top', fontsize=10)
+    if show_references:
+        for key, c, lab in (('r_split', '#3F3F46', 'two halves of baseline'),
+                            ('r_neighbour', '#9E9E9E', 'nearest other unit')):
+            v = stability_df[key].dropna().values
+            if len(v):
+                ax.hist(v, bins=bins, histtype='step', color=c, lw=1.5, label=lab)
+        ax.legend(fontsize=8, loc='upper left', frameon=False)
+    ax.set_xlim(-1, 1)
+    ax.set_xlabel('Waveform correlation, baseline vs post-injury (r)', fontsize=11)
+    ax.set_ylabel('Number of units', fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.set_title(f'A  Waveform similarity, all units (n = {len(df)})', loc='left',
+                 fontsize=11, fontweight='bold')
+
+    ratio = np.log2(df['amp_ratio'].clip(lower=1 / 64))
+    ax_s.scatter(df[r_col], ratio, s=12, color=color, alpha=0.6, edgecolor='none')
+    ax_s.axhline(0, color='black', lw=0.8, ls='--')
+    ax_s.set_xlim(-1, 1.02)
+    ticks = np.arange(-4, 3)
+    ax_s.set_yticks(ticks)
+    ax_s.set_yticklabels([f"{2.0 ** k:g}×" if k >= 0 else f"1/{2 ** -k:g}×" for k in ticks])
+    ax_s.set_ylim(-4.5, 2.5)
+    ax_s.set_xlabel('Waveform correlation (r)', fontsize=11)
+    ax_s.set_ylabel('Amplitude after / before (log scale)', fontsize=11)
+    ax_s.spines[['top', 'right']].set_visible(False)
+    ax_s.set_title('B  Shape vs amplitude change', loc='left', fontsize=11, fontweight='bold')
+
+    where = 'largest-amplitude channel' if r_col == 'r_peak' else 'channel block around the largest channel'
+    a = stability_df.attrs
+    note = (f"r on each unit's {where}  |  units with ≥ {a.get('min_spikes', '?')} spikes in baseline "
+            f"and post-injury  |  {a.get('n_spikes', '?')} spikes per condition")
+    fig.suptitle(f"{title}\n{note}" if title else note, fontsize=11)
+    fig.tight_layout()
+    plt.show()
+    return fig, (ax, ax_s)
+
+
 # ---------------------------------------------------------------------------
 # ISI analysis plots
 # ---------------------------------------------------------------------------

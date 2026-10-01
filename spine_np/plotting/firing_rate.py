@@ -2811,6 +2811,62 @@ def _segments(x, y, t, gap_thresh):
     return segs
 
 
+def _plot_condition_trajectory(pca_result, pc_x, pc_y, condition_colors, title):
+    """Inner helper for condition-mean PCA output (compute_population_pca)."""
+    scores     = pca_result['condition_scores']
+    ev_ratio   = pca_result['explained_variance_ratio']
+    cond_order = pca_result['condition_order']
+
+    pcx_col = f'PC{pc_x}'
+    pcy_col = f'PC{pc_y}'
+
+    prop_cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
+    colors = dict(_TRAJ_DEFAULT_COLORS)
+    if condition_colors:
+        colors.update(condition_colors)
+    for i, cond in enumerate(cond_order):
+        if cond not in colors:
+            colors[cond] = prop_cycle[i % len(prop_cycle)]
+
+    fig, ax = plt.subplots(figsize=(6, 5))
+
+    xs = scores[pcx_col].values
+    ys = scores[pcy_col].values
+
+    # Arrows between successive conditions
+    for i in range(len(cond_order) - 1):
+        ax.annotate(
+            '',
+            xy=(xs[i + 1], ys[i + 1]),
+            xytext=(xs[i], ys[i]),
+            arrowprops=dict(arrowstyle='->', color='#888888', lw=1.4,
+                            mutation_scale=14),
+            zorder=2,
+        )
+
+    for i, cond in enumerate(cond_order):
+        c = colors[cond]
+        ax.scatter(xs[i], ys[i], color=c, s=120, zorder=5,
+                   edgecolors='white', linewidths=0.8)
+        ax.text(xs[i], ys[i], f'  {cond}', fontsize=9, va='center',
+                color=c, zorder=6)
+
+    pct = ev_ratio * 100
+    ax.set_xlabel(f'{pcx_col}  ({pct[pc_x - 1]:.1f}% var)', fontsize=11)
+    ax.set_ylabel(f'{pcy_col}  ({pct[pc_y - 1]:.1f}% var)', fontsize=11)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+
+    auto_title = (
+        f"Population trajectory  |  {pca_result['n_units']} units  "
+        f"|  condition means"
+    )
+    ax.set_title(title or auto_title, fontsize=10)
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
+
+
 def plot_population_trajectory(
     traj_result,
     pc_x=1,
@@ -2848,6 +2904,12 @@ def plot_population_trajectory(
     -------
     fig, ax : matplotlib Figure and Axes
     """
+    # Dispatch: condition-mean PCA (compute_population_pca) vs time-binned
+    # PCA (compute_trajectory_pca)
+    if 'condition_scores' in traj_result:
+        return _plot_condition_trajectory(traj_result, pc_x, pc_y,
+                                          condition_colors, title)
+
     bin_scores = traj_result['bin_scores']
     bin_info   = traj_result['bin_info']
     ev_ratio   = traj_result['explained_variance_ratio']
@@ -2959,3 +3021,1171 @@ def plot_population_trajectory(
     return fig, ax
 
 
+def plot_pc_on_probe(
+    pca_result,
+    fr_df,
+    pc=2,
+    dot_size=40,
+    shank_spacing=250,
+    shank_padding=10,
+    cmap='RdBu_r',
+    figsize=(7, 11),
+    title=None,
+):
+    """Plot a single PC's unit loadings spatially on a probe schematic.
+
+    Matches the style of :func:`plot_response_on_probe`: shanks drawn as
+    rounded rectangles on a single axes, units as dots at their recorded
+    depth, coloured by PC loading using a diverging colourmap (red =
+    positive, blue = negative, white = zero).
+
+    Parameters
+    ----------
+    pca_result : dict
+        Output of :func:`~spine_np.analysis.compute_population_pca`.
+    fr_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_firing_rates`.
+        Used to look up each unit's shank and depth.
+    pc : int
+        Which PC to display.  Default ``2``.
+    dot_size : float
+        Base marker area.  Default ``40``.
+    shank_spacing : float
+        Horizontal distance between shank centres in µm.  Default ``250``.
+    shank_padding : int
+        µm of padding around electrode extents for the shank rectangle.
+        Default ``10``.
+    cmap : str
+        Diverging colourmap.  Default ``'RdBu_r'``.
+    figsize : tuple
+        Figure size.  Default ``(7, 11)``.
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    pc_col   = f'PC{pc}'
+    loadings = pca_result['unit_loadings']
+    ev       = pca_result['explained_variance_ratio']
+
+    if pc_col not in loadings.columns:
+        raise ValueError(f"{pc_col} not found — available: {list(loadings.columns)}")
+
+    unit_meta = (
+        fr_df[['cluster_id', 'shank', 'depth']]
+        .drop_duplicates('cluster_id')
+        .set_index('cluster_id')
+    )
+    df = loadings[[pc_col]].join(unit_meta, how='inner').reset_index()
+    df.columns = ['cluster_id', 'loading', 'shank', 'depth']
+
+    shanks = sorted(df['shank'].unique())
+    vmax   = df['loading'].abs().max()
+    d_max  = df['depth'].max()
+
+    # Build shank geometry (schematic, same as plot_response_on_probe fallback)
+    shank_geom = {}
+    for i, shank in enumerate(shanks):
+        cx = i * shank_spacing
+        shank_geom[shank] = dict(
+            x_centre = cx,
+            x_min    = cx - 25,
+            x_max    = cx + 25,
+            y_min    = -shank_padding,
+            y_max    = d_max + shank_padding,
+        )
+
+    fig, ax = plt.subplots(figsize=figsize)
+    sc = None
+
+    for shank in shanks:
+        g = shank_geom[shank]
+
+        rect = mpatches.FancyBboxPatch(
+            (g['x_min'], g['y_min']),
+            g['x_max'] - g['x_min'],
+            g['y_max'] - g['y_min'],
+            boxstyle='round,pad=2', linewidth=1,
+            edgecolor='#BDBDBD', facecolor='#F5F5F5', zorder=1,
+        )
+        ax.add_patch(rect)
+
+        sub = df[df['shank'] == shank]
+        sc  = ax.scatter(
+            np.full(len(sub), g['x_centre']),
+            sub['depth'],
+            c=sub['loading'],
+            cmap=cmap,
+            vmin=-vmax, vmax=vmax,
+            s=dot_size,
+            edgecolors='white',
+            linewidths=0.4,
+            zorder=3,
+            alpha=0.9,
+        )
+
+        ax.text(g['x_centre'], g['y_max'] + 15, f"Shank {int(shank)}",
+                ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+    pct = 100 * ev[pc - 1] if len(ev) >= pc else 0
+    cb  = fig.colorbar(sc, ax=ax, shrink=0.5, pad=0.02)
+    cb.set_label(f'{pc_col} loading  ({pct:.1f}% var)', fontsize=9)
+
+    ax.set_ylabel('Depth (µm)', fontsize=11)
+    ax.set_xticks([])
+    ax.invert_yaxis()
+    ax.spines[['top', 'right', 'bottom']].set_visible(False)
+    ax.set_title(title or f'PC{pc} loadings on probe',
+                 fontsize=12, fontweight='bold', pad=10)
+
+    ax.autoscale()
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
+
+
+# ---------------------------------------------------------------------------
+# Evoked raster
+# ---------------------------------------------------------------------------
+
+_RASTER_DEFAULT_COLORS = {
+    'baseline':    '#2196F3',
+    'post_injury': '#F44336',
+    'post_drug':   '#4CAF50',
+    'unassigned':  '#9E9E9E',
+}
+
+
+def plot_evoked_raster(
+    raster_data,
+    conditions=None,
+    condition_colors=None,
+    pre_ms=50.0,
+    post_ms=150.0,
+    tick_height=8.0,
+    figsize=None,
+):
+    """Plot one stimulus-evoked raster figure per trial.
+
+    Each figure has one column per shank.  Within each column units are
+    placed at their recorded depth (µm) on the y-axis.  Each spike is drawn
+    as a short vertical tick.  The figure title shows the condition label.
+
+    Parameters
+    ----------
+    raster_data : dict
+        Output of :func:`~spine_np.analysis.compute_evoked_rasters`.
+    conditions : list[str] or None
+        Conditions to include.  Trials whose label is not in this list are
+        skipped.  Defaults to all conditions found in the data.
+    condition_colors : dict, optional
+        ``{condition_name: colour}``.  Falls back to built-in palette.
+    pre_ms : float
+        Pre-stimulus window (ms).  Default ``50``.
+    post_ms : float
+        Post-stimulus window (ms).  Default ``150``.
+    tick_height : float
+        Height of each spike tick in µm.  Default ``8``.
+    figsize : tuple, optional
+        ``(width, height)`` per figure.  Defaults to ``(12, 8)``.
+
+    Returns
+    -------
+    list of (fig, axes) — one entry per trial figure produced.
+    """
+    prop_cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
+    colors = dict(_RASTER_DEFAULT_COLORS)
+    if condition_colors:
+        colors.update(condition_colors)
+
+    all_conds_in_data = set()
+    for units in raster_data.values():
+        for ud in units.values():
+            all_conds_in_data.update(ud['trial_conditions'])
+
+    if conditions is None:
+        conditions = sorted(all_conds_in_data)
+
+    for i, cond in enumerate(conditions):
+        if cond not in colors:
+            colors[cond] = prop_cycle[i % len(prop_cycle)]
+
+    shanks   = sorted(raster_data.keys())
+    n_shanks = len(shanks)
+    figsize  = figsize or (4 * n_shanks, 8)
+
+    sample_units = next(iter(raster_data.values()))
+    n_trials     = len(next(iter(sample_units.values()))['trials'])
+
+    figs = []
+    for trial_idx in range(n_trials):
+
+        cond = next(iter(sample_units.values()))['trial_conditions'][trial_idx]
+        if cond not in conditions:
+            continue
+
+        color = colors[cond]
+        fig, axes = plt.subplots(1, n_shanks, figsize=figsize, sharey=False)
+        if n_shanks == 1:
+            axes = [axes]
+
+        for ax, shank_id in zip(axes, shanks):
+            units = raster_data[shank_id]
+            if not units:
+                ax.set_visible(False)
+                continue
+
+            for cluster_id, ud in units.items():
+                depth  = ud['depth']
+                spikes = ud['trials'][trial_idx]
+                for sp in spikes:
+                    ax.plot(
+                        [sp, sp],
+                        [depth - tick_height / 2, depth + tick_height / 2],
+                        color=color, lw=0.8,
+                    )
+
+            ax.axvline(0, color='black', lw=0.8, ls='--', alpha=0.5)
+            ax.set_xlim(-pre_ms, post_ms)
+            ax.set_xlabel('Time from stim (ms)', fontsize=9)
+            ax.set_title(f'Shank {shank_id}', fontsize=10)
+            ax.set_ylabel('Depth (µm)', fontsize=9)
+            ax.invert_yaxis()
+            ax.spines[['top', 'right']].set_visible(False)
+
+        fig.suptitle(f'{cond}  —  trial {trial_idx + 1}', fontsize=12)
+        fig.tight_layout()
+        plt.show()
+        figs.append((fig, axes))
+
+    return figs
+
+
+def plot_depth_rate_timecourse(
+    result,
+    vmax: float = None,
+    cmap: str = 'RdBu_r',
+    time_unit: str = 'min',
+    show_counts: bool = True,
+    zone_edges=None,
+    zone_labels=None,
+    figsize: tuple = (12, 6),
+    title: str = None,
+):
+    """Depth × time heatmap of firing rate relative to baseline.
+
+    Rows are depth bins pooled across shanks, with high depth (dorsal, far
+    from the tip) at the top. Columns are time bins across the recording.
+    Condition changes are marked with dashed lines. Grey = no data (between
+    gates, or no units at that depth).
+
+    Parameters
+    ----------
+    result : dict
+        Output of
+        :func:`~spine_np.analysis.compute_depth_rate_timecourse`.
+    vmax : float, optional
+        Colour limits are ±vmax. Default 2 for log2 fold change (4× up or
+        down), 3 for z-score.
+    cmap : str
+        Diverging colormap. Default 'RdBu_r' (red = above baseline).
+    time_unit : {'min', 's'}
+        Units for the time axis. Default 'min'.
+    show_counts : bool
+        Add a side bar with the number of units per depth bin. Default True.
+    zone_edges : array-like, optional
+        Depth-zone boundaries (µm), e.g. from
+        :func:`~spine_np.analysis.assign_depth_zones`; inner boundaries are
+        drawn as solid lines.
+    zone_labels : sequence of str, optional
+        Zone names from the tip upward, written at the left edge.
+    figsize : tuple
+        Figure size. Default (12, 6).
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, axes
+        ``axes`` is ``(ax_heatmap, ax_counts)``; ``ax_counts`` is None when
+        ``show_counts`` is False.
+    """
+    scale = 60.0 if time_unit == 'min' else 1.0
+    t_edges = result['time_edges'] / scale
+    d_edges = result['depth_edges']
+    z = result['values']
+    log2fc = result['metric'] == 'log2fc'
+    if vmax is None:
+        vmax = 2.0 if log2fc else 3.0
+
+    if show_counts:
+        fig, (ax, ax_n) = plt.subplots(
+            1, 2, figsize=figsize, sharey=True,
+            gridspec_kw={'width_ratios': [12, 1], 'wspace': 0.03},
+        )
+    else:
+        fig, ax = plt.subplots(figsize=figsize)
+        ax_n = None
+
+    cm = plt.get_cmap(cmap).copy()
+    cm.set_bad('#D9D9D9')
+    mesh = ax.pcolormesh(t_edges, d_edges, np.ma.masked_invalid(z),
+                         cmap=cm, vmin=-vmax, vmax=vmax, shading='flat')
+
+    # Condition boundaries (dashed) and names across the top
+    starts = sorted((wins[0][0], name)
+                    for name, wins in result['condition_windows'].items())
+    for i, (start, name) in enumerate(starts):
+        if i > 0:
+            ax.axvline(start / scale, color='black', ls='--', lw=1.2)
+        end = starts[i + 1][0] if i + 1 < len(starts) else result['time_edges'][-1]
+        ax.text((start + end) / 2 / scale, 1.01, name, transform=ax.get_xaxis_transform(),
+                ha='center', va='bottom', fontsize=11, fontweight='bold')
+
+    if zone_edges is not None:
+        zone_edges = np.asarray(zone_edges, dtype=float)
+        for edge in zone_edges[1:-1]:
+            ax.axhline(edge, color='black', lw=1.5)
+        if zone_labels is not None:
+            for lo, hi, lab in zip(zone_edges[:-1], zone_edges[1:], zone_labels):
+                ax.text(0.005, (max(lo, d_edges[0]) + min(hi, d_edges[-1])) / 2, lab,
+                        transform=ax.get_yaxis_transform(), ha='left', va='center',
+                        fontsize=9, fontweight='bold', rotation=90,
+                        bbox=dict(facecolor='white', alpha=0.7, edgecolor='none', pad=1))
+
+    ax.set_xlim(t_edges[0], t_edges[-1])
+    ax.set_ylim(d_edges[0], d_edges[-1])      # high depth (dorsal) at top
+    ax.set_xlabel(f"Time ({time_unit})", fontsize=11)
+    ax.set_ylabel("Depth from tip (µm)   ventral → dorsal", fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False)
+
+    if ax_n is not None:
+        centers = (d_edges[:-1] + d_edges[1:]) / 2
+        ax_n.barh(centers, result['n_units'], height=np.diff(d_edges) * 0.85,
+                  color='#9E9E9E')
+        ax_n.set_xlabel("units", fontsize=9)
+        ax_n.tick_params(axis='y', left=False)
+        ax_n.spines[['top', 'right']].set_visible(False)
+
+    cbar = fig.colorbar(mesh, ax=[ax] if ax_n is None else [ax, ax_n],
+                        fraction=0.025, pad=0.02)
+    agg = result['agg'].capitalize()
+    if log2fc:
+        ticks = np.arange(-np.floor(vmax), np.floor(vmax) + 1)
+        cbar.set_ticks(ticks)
+        cbar.set_ticklabels([f"{2 ** k:g}×" if k >= 0 else f"1/{2 ** -k:g}×"
+                             for k in ticks])
+        cbar.set_label("Population rate vs. its baseline (log2 scale)" if result['agg'] == 'pooled'
+                       else f"{agg} firing rate vs. baseline (log2 scale)", fontsize=10)
+    else:
+        cbar.set_label(f"{agg} z-score vs. baseline", fontsize=10)
+
+    n = len(result['units'])
+    sub = (f"n = {n} units ({result['n_excluded']} excluded, low rate)  |  "
+           f"{result['time_bin']:g} s × {result['depth_bin']:g} µm bins")
+    fig.suptitle(f"{title}\n{sub}" if title else sub, fontsize=11, y=1.02)
+
+    plt.show()
+    return fig, (ax, ax_n)
+
+
+_MOD_COLORS = {
+    'silenced':    '#08306B',
+    'depressed':   '#6BAED6',
+    'unchanged':   '#BDBDBD',
+    'facilitated': '#FC9272',
+    'recruited':   '#A50F15',
+}
+_MOD_ORDER = ['silenced', 'depressed', 'unchanged', 'facilitated', 'recruited']
+
+
+_DIRECTIONS = [('Decreased', ('silenced', 'depressed'), _MOD_COLORS['depressed']),
+               ('Unchanged', ('unchanged',), _MOD_COLORS['unchanged']),
+               ('Increased', ('facilitated', 'recruited'), _MOD_COLORS['facilitated'])]
+
+
+def _direction_pie(ax, categories, label, legend=False):
+    """Pie of decreased / unchanged / increased from modulation categories."""
+    categories = pd.Series(categories)
+    categories = categories[categories != 'inactive']
+    sizes = [categories.isin(cats).sum() for _, cats, _ in _DIRECTIONS]
+    ax.pie(sizes, colors=[c for _, _, c in _DIRECTIONS], startangle=90,
+           counterclock=False, autopct=lambda p: f"{p:.0f}%" if p >= 3 else '',
+           pctdistance=0.7, textprops={'fontsize': 10},
+           wedgeprops={'edgecolor': 'white', 'linewidth': 1})
+    ax.set_title(f"{label}\nn = {len(categories)}", fontsize=11)
+    if legend:
+        ax.legend(handles=[mpatches.Patch(color=c, label=lab) for lab, _, c in _DIRECTIONS],
+                  loc='center left', bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=9)
+
+
+def _mod_percentages(df):
+    """Percent of active units per category."""
+    active = df[df['category'] != 'inactive']
+    n = len(active)
+    pct = {c: 100 * (active['category'] == c).sum() / n if n else 0.0 for c in _MOD_ORDER}
+    return n, pct
+
+
+def plot_unit_modulation(
+    mod_df,
+    title: str = None,
+    zone_col: str = None,
+    zone_order: list = None,
+    figsize: tuple = None,
+    point_size: float = 12,
+):
+    """Figure of each unit's baseline → post-injury change.
+
+    A: baseline vs post-injury rate (log10 Hz) per unit, with the unity line.
+       Units at 0 Hz are drawn on a shaded floor strip along each axis
+       (silenced along the bottom, recruited along the left).
+    B: distribution of the modulation index (post - base) / (post + base),
+       from -1 (silenced) to +1 (recruited), stacked by category and
+       annotated with the percentage of units up, down and unchanged.
+    C (only with ``zone_col``): one pie per depth zone giving the share of
+       units that decreased (silenced + depressed), were unchanged, or
+       increased (facilitated + recruited).
+
+    Parameters
+    ----------
+    mod_df : pd.DataFrame
+        Output of :func:`~spine_np.analysis.compute_unit_modulation`, or
+        several concatenated (pooled across animals).
+    title : str, optional
+        Figure title.
+    zone_col : str, optional
+        Column with each unit's depth zone (e.g. from
+        :func:`~spine_np.analysis.assign_depth_zones`); adds panel C.
+    zone_order : list, optional
+        Pie order, left to right (e.g. ``['shallow', 'intermediate',
+        'deep']``). Zones absent from ``mod_df`` are skipped. Default:
+        order of appearance.
+    figsize : tuple, optional
+        Figure size. Default (13, 5.2), or (13, 9) with pies.
+    point_size : float
+        Scatter marker size. Default 12.
+
+    Returns
+    -------
+    fig, (ax_scatter, ax_hist, pie_axes)
+        ``pie_axes`` is a list, empty without ``zone_col``.
+    """
+    df = mod_df[mod_df['category'] != 'inactive']
+    n, pct = _mod_percentages(mod_df)
+    b, a = df['baseline_rate_hz'].values, df['post_rate_hz'].values
+
+    pos = np.concatenate([b[b > 0], a[a > 0]])
+    lo = 10 ** np.floor(np.log10(pos.min())) if len(pos) else 1e-3
+    hi = 10 ** np.ceil(np.log10(pos.max())) if len(pos) else 100
+    floor = lo / 10 ** 0.6                      # where 0 Hz is drawn
+    strip = (floor / 10 ** 0.3, lo / 10 ** 0.15)
+
+    zones = []
+    if zone_col is not None:
+        present = list(dict.fromkeys(df[zone_col]))
+        zones = [z for z in (zone_order or present) if z in present]
+    if figsize is None:
+        figsize = (13, 9) if zones else (13, 5.2)
+    fig = plt.figure(figsize=figsize)
+    # With zones: scatter/histogram row, a thin row for the panel C label, pie row
+    gs = fig.add_gridspec(3 if zones else 1, 2, width_ratios=[1, 1.15],
+                          height_ratios=[5.2, 0.3, 3.4] if zones else None)
+    ax, ax_h = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+
+    # --- A: concordance scatter ---
+    ax.axvspan(*strip, color='#F0F0F0', zorder=0)
+    ax.axhspan(*strip, color='#F0F0F0', zorder=0)
+    ax.plot([lo, hi], [lo, hi], color='black', lw=1, ls='--', zorder=1)
+    for cat in _MOD_ORDER:
+        sel = (df['category'] == cat).values
+        if not sel.any():
+            continue
+        x = np.where(b[sel] > 0, b[sel], floor)
+        y = np.where(a[sel] > 0, a[sel], floor)
+        ax.scatter(x, y, s=point_size, color=_MOD_COLORS[cat], alpha=0.8,
+                   edgecolor='none', zorder=2,
+                   label=f"{cat} ({sel.sum()}, {pct[cat]:.0f}%)")
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.set_xlim(strip[0], hi)
+    ax.set_ylim(strip[0], hi)
+    ax.set_aspect('equal')
+    ax.text(floor, strip[1] * 1.3, '0 Hz', ha='center', va='bottom',
+            fontsize=8, color='#616161', rotation=90)
+    ax.text(strip[1] * 1.3, floor, '0 Hz', ha='left', va='center',
+            fontsize=8, color='#616161')
+    ax.set_xlabel('Baseline firing rate (Hz, log scale)', fontsize=11)
+    ax.set_ylabel('Post-injury firing rate (Hz, log scale)', fontsize=11)
+    ax.legend(fontsize=8, loc='lower right', bbox_to_anchor=(1.0, 0.08),
+              frameon=True, framealpha=0.9, edgecolor='none')
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.set_title('A  Unit-by-unit rate change', loc='left', fontsize=11,
+                 fontweight='bold')
+
+    # --- B: modulation index distribution ---
+    bins = np.linspace(-1, 1, 41)
+    stack = [df.loc[df['category'] == c, 'modulation_index'].values for c in _MOD_ORDER]
+    ax_h.hist(stack, bins=bins, stacked=True,
+              color=[_MOD_COLORS[c] for c in _MOD_ORDER], edgecolor='white',
+              linewidth=0.4)
+    ax_h.axvline(0, color='black', lw=1, ls='--')
+    up = pct['facilitated'] + pct['recruited']
+    down = pct['depressed'] + pct['silenced']
+    ax_h.text(0.98, 0.97,
+              f"Up (facilitated + recruited): {up:.0f}%\n"
+              f"Down (depressed + silenced): {down:.0f}%\n"
+              f"Unchanged: {pct['unchanged']:.0f}%\n"
+              f"n = {n} units",
+              transform=ax_h.transAxes, ha='right', va='top', fontsize=9,
+              bbox=dict(facecolor='white', edgecolor='#BDBDBD', boxstyle='round,pad=0.4'))
+    ax_h.set_xlim(-1.05, 1.05)
+    ax_h.set_xlabel('Modulation index  (post − base) / (post + base)', fontsize=11)
+    ax_h.set_ylabel('Units', fontsize=11)
+    ax_h.spines[['top', 'right']].set_visible(False)
+    ax_h.set_title('B  Modulation index', loc='left', fontsize=11,
+                   fontweight='bold')
+
+    # --- C: direction of change per depth zone ---
+    pie_axes = []
+    if zones:
+        ax_c = fig.add_subplot(gs[1, :])
+        ax_c.axis('off')
+        ax_c.text(0, 0.5, 'C  Direction of change by depth zone',
+                  transform=ax_c.transAxes, fontsize=11, fontweight='bold',
+                  ha='left', va='center')
+        sub = gs[2, :].subgridspec(1, len(zones))
+        for i, zone in enumerate(zones):
+            ax_p = fig.add_subplot(sub[0, i])
+            _direction_pie(ax_p, df.loc[df[zone_col] == zone, 'category'], zone,
+                           legend=(i == len(zones) - 1))
+            pie_axes.append(ax_p)
+
+    attrs = mod_df.attrs
+    note = ''
+    if attrs:
+        note = (f"post-injury excludes first {attrs['exclude_post_sec'] / 60:g} min  |  "
+                f"Mann-Whitney on {attrs['time_bin']:g} s bins, FDR q < {attrs['alpha']:g}  |  "
+                f"silent = {attrs['silent_hz']:g} Hz")
+    fig.suptitle(f"{title}\n{note}" if title else note, fontsize=11)
+    fig.tight_layout()
+    plt.show()
+    return fig, (ax, ax_h, pie_axes)
+
+
+def plot_modulation_summary(
+    mod_df,
+    dataset_order: list = None,
+    group_col: str = None,
+    group_order: list = None,
+    show_pooled: bool = True,
+    stats=None,
+    figsize: tuple = None,
+    title: str = None,
+):
+    """Stacked bars of category percentages for each dataset plus the pool.
+
+    Parameters
+    ----------
+    mod_df : pd.DataFrame
+        Concatenated outputs of
+        :func:`~spine_np.analysis.compute_unit_modulation`, with a
+        ``dataset`` column.
+    dataset_order : list, optional
+        Dataset order, top to bottom. Default: order of appearance.
+    group_col : str, optional
+        Split each dataset into one bar per value of this column, e.g.
+        ``'zone'``.
+    group_order : list, optional
+        Order of groups within a dataset, top to bottom (e.g.
+        ``['shallow', 'intermediate', 'deep']``). Groups a dataset lacks are
+        skipped.
+    show_pooled : bool
+        Add pooled bar(s) at the bottom (one per group if grouped). Default
+        True.
+    stats : pd.DataFrame, optional
+        Output of :func:`~spine_np.analysis.test_zone_modulation`; its p
+        value and Cramér's V are printed beside each dataset.
+    figsize : tuple, optional
+        Figure size. Default scales with the number of bars.
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    if dataset_order is None:
+        dataset_order = list(dict.fromkeys(mod_df['dataset']))
+    if group_col is not None and group_order is None:
+        group_order = list(dict.fromkeys(mod_df[group_col]))
+
+    def _block(label, sub):
+        if group_col is None:
+            return [(label, *_mod_percentages(sub))]
+        return [(f"{label} · {g}", *_mod_percentages(sub[sub[group_col] == g]))
+                for g in group_order if (sub[group_col] == g).any()]
+
+    blocks = [(ds, _block(ds, mod_df[mod_df['dataset'] == ds])) for ds in dataset_order]
+    if show_pooled:
+        blocks.append(('Pooled', _block('Pooled', mod_df)))
+    rows = [r for _, blk in blocks for r in blk]
+
+    if figsize is None:
+        figsize = (9, 1.2 + 0.42 * len(rows))
+    fig, ax = plt.subplots(figsize=figsize)
+    y = np.arange(len(rows))[::-1]
+
+    # Separators between datasets, and stats beside each dataset's block
+    i = 0
+    p_by_ds = {} if stats is None else stats.set_index('dataset').to_dict('index')
+    for ds, blk in blocks:
+        top, bottom = y[i], y[i + len(blk) - 1]
+        if i > 0:
+            ax.axhline(top + 0.5, color='black', lw=0.8 if ds == 'Pooled' else 0.4)
+        s = p_by_ds.get(ds)
+        if s is not None and not np.isnan(s['p']):
+            ax.text(113, (top + bottom) / 2,
+                    f"p = {s['p']:.2g}\nV = {s['cramers_v']:.2f}",
+                    va='center', fontsize=8, color='#424242')
+        i += len(blk)
+
+    for yi, (name, n, pct) in zip(y, rows):
+        left = 0.0
+        for c in _MOD_ORDER:
+            ax.barh(yi, pct[c], left=left, color=_MOD_COLORS[c],
+                    edgecolor='white', height=0.7)
+            if pct[c] >= 6:
+                ax.text(left + pct[c] / 2, yi, f"{pct[c]:.0f}", ha='center',
+                        va='center', fontsize=8,
+                        color='white' if c in ('silenced', 'recruited') else 'black')
+            left += pct[c]
+        ax.text(101, yi, f"n = {n}", va='center', fontsize=9)
+    ax.set_yticks(y)
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10)
+    ax.set_xlim(0, 100)
+    ax.set_xlabel('% of active units', fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(handles=[mpatches.Patch(color=_MOD_COLORS[c], label=c) for c in _MOD_ORDER],
+              ncol=5, fontsize=8, frameon=False, loc='lower center',
+              bbox_to_anchor=(0.5, 1.0))
+    if title:
+        ax.set_title(title, fontsize=11, pad=24)
+    fig.tight_layout()
+    plt.show()
+    return fig, ax
+
+
+def plot_sorter_drift(
+    ops,
+    gate_boundaries=None,
+    events: dict = None,
+    split_time: float = None,
+    cmaps: tuple = ('Greys', 'Reds'),
+    time_unit: str = 'min',
+    figsize: tuple = (11, 3.2),
+    title: str = None,
+    ax=None,
+):
+    """Kilosort 4's estimated probe drift over time, one trace per depth block.
+
+    Batches that are not fully inside a recorded gate (the zero-filled gaps
+    CatGT inserts between gates) are blanked and shaded grey, so the
+    near -700 µm artefacts they produce don't swamp the axis. Traces are
+    grey before ``split_time`` and red after it (matching
+    :func:`plot_waveform_stability`); within each, darker = block higher on
+    the probe.
+
+    Parameters
+    ----------
+    ops : dict or str or Path
+        Kilosort ``ops`` (or path to ``ops.npy``); needs ``dshift``,
+        ``batch_size`` and ``fs``. ``yblk`` (block depths) sets the shading.
+    gate_boundaries : dict, optional
+        Output of :func:`~spine_np.conditions.parse_gate_boundaries` for the
+        sorted recording. Gates ending at or before 0 s (not in the sort)
+        are ignored. Without it nothing is masked.
+    events : dict, optional
+        ``{label: time_sec}`` drawn as dashed lines, e.g.
+        ``{'injury': 998}``.
+    split_time : float, optional
+        Time (s) where colouring switches from ``cmaps[0]`` to ``cmaps[1]``,
+        e.g. the injury. Default: the whole trace uses ``cmaps[1]``.
+    cmaps : tuple of str
+        Colormaps before / after ``split_time``. Default ('Greys', 'Reds').
+    time_unit : {'min', 's'}
+        Default 'min'.
+    figsize : tuple
+        Used when ``ax`` is None. Default (11, 3.2).
+    title : str, optional
+        Axes title.
+    ax : matplotlib Axes, optional
+        Draw into this axes.
+
+    Returns
+    -------
+    fig, ax
+    """
+    from pathlib import Path
+    if isinstance(ops, (str, Path)):
+        ops = np.load(ops, allow_pickle=True).item()
+    dshift = np.asarray(ops['dshift'], dtype=float)
+    if dshift.ndim == 1:
+        dshift = dshift[:, None]
+    batch_sec = ops['batch_size'] / ops['fs']
+    t0 = np.arange(len(dshift)) * batch_sec
+    t1 = t0 + batch_sec
+
+    gaps = []
+    if gate_boundaries is not None:
+        wins = sorted((b['start_sec'], b['end_sec']) for b in gate_boundaries.values()
+                      if b['end_sec'] > 0)
+        valid = np.zeros(len(dshift), bool)
+        for s, e in wins:
+            valid |= (t0 >= s) & (t1 <= e)
+        dshift = dshift.copy()
+        dshift[~valid] = np.nan
+        gaps = [(e, s2) for (_, e), (s2, _) in zip(wins[:-1], wins[1:]) if s2 > e]
+
+    scale = 60.0 if time_unit == 'min' else 1.0
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+
+    yblk = np.asarray(ops.get('yblk', np.arange(dshift.shape[1])), dtype=float)
+    span = yblk.max() - yblk.min()
+    shade = 0.35 + 0.6 * ((yblk - yblk.min()) / span if span > 0 else np.ones_like(yblk))
+    pre_cmap, post_cmap = plt.get_cmap(cmaps[0]), plt.get_cmap(cmaps[1])
+    t_mid = (t0 + t1) / 2
+    is_post = np.ones(len(t_mid), bool) if split_time is None else t_mid >= split_time
+    for j in range(dshift.shape[1]):
+        for mask, cmap in ((~is_post, pre_cmap), (is_post, post_cmap)):
+            if mask.any():
+                ax.plot(t_mid[mask] / scale, np.where(mask, dshift[:, j], np.nan)[mask],
+                        lw=0.8, color=cmap(shade[j]))
+    for s, e in gaps:
+        ax.axvspan(s / scale, e / scale, color='#D9D9D9', zorder=0, lw=0)
+    for label, t in (events or {}).items():
+        ax.axvline(t / scale, color='black', ls='--', lw=1)
+        ax.text(t / scale, 0.98, f" {label}", transform=ax.get_xaxis_transform(),
+                ha='left', va='top', fontsize=9)
+
+    ax.axhline(0, color='#9E9E9E', lw=0.6, zorder=0)
+    ax.set_xlim(0, t1[-1] / scale)
+    ax.set_xlabel(f"Time ({time_unit})", fontsize=10)
+    ax.set_ylabel("Estimated drift (µm)", fontsize=10)
+    ax.spines[['top', 'right']].set_visible(False)
+    handles = [plt.Line2D([], [], color=post_cmap(0.75), lw=2,
+                          label='After' if split_time is not None else 'Drift')]
+    if split_time is not None:
+        handles.insert(0, plt.Line2D([], [], color=pre_cmap(0.75), lw=2, label='Before'))
+    ax.legend(handles=handles, loc='upper right', fontsize=8, frameon=False,
+              title=f"darker = higher on probe ({yblk.min():.0f}–{yblk.max():.0f} µm)",
+              title_fontsize=8, ncol=len(handles))
+    if title:
+        ax.set_title(title, fontsize=11, loc='left')
+    if own_fig:
+        fig.tight_layout()
+        plt.show()
+    return fig, ax
+
+
+_STATE_COLORS = {'baseline': '#000000', 'post_injury': '#D7301F'}
+
+
+def _smooth_segments(values, t, gap_thresh, window):
+    """Centred moving average within each gap-free segment (NaN between)."""
+    out = np.full(len(values), np.nan)
+    start = 0
+    breaks = list(np.where(np.diff(t) > gap_thresh)[0] + 1) + [len(t)]
+    for stop in breaks:
+        seg = pd.Series(values[start:stop])
+        out[start:stop] = seg.rolling(window, center=True, min_periods=1).mean().values
+        start = stop
+    return out
+
+
+def plot_state_space(
+    traj_result,
+    mod_df=None,
+    pc_x: int = 1,
+    pc_y: int = 2,
+    smooth_bins: int = 5,
+    top_frac: float = 0.1,
+    colors: dict = None,
+    time_unit: str = 'min',
+    figsize: tuple = (14, 9.5),
+    title: str = None,
+):
+    """Population state space across conditions, with the make-up of the
+    units that drive it.
+
+    A: trajectory in PC space. Faint dots are individual time bins; the bold
+       line is a moving average (``smooth_bins`` bins). Circle = start,
+       square = end of each condition; arrows show direction.
+    B: the two PCs over time, same colours, condition changes dashed.
+    C (only with ``mod_df``): pies of decreased / unchanged / increased
+       units for all units, and for the top ``top_frac`` of units by
+       absolute loading on each PC.
+
+    Parameters
+    ----------
+    traj_result : dict
+        Output of :func:`~spine_np.analysis.compute_trajectory_pca`.
+    mod_df : pd.DataFrame, optional
+        Output of :func:`~spine_np.analysis.compute_unit_modulation` for the
+        same dataset; adds panel C.
+    pc_x, pc_y : int
+        PCs to plot. Default 1 and 2.
+    smooth_bins : int
+        Moving-average window (bins) for the bold lines. Default 5.
+    top_frac : float
+        Fraction of units counted as top loaders. Default 0.1 (10%).
+    colors : dict, optional
+        ``{condition: colour}``. Default baseline black, post_injury red;
+        other conditions use the colour cycle.
+    time_unit : {'min', 's'}
+        Default 'min'.
+    figsize : tuple
+        Default (14, 9.5), or (14, 5.6) without pies.
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig, dict of axes (``'traj'``, ``'pcx'``, ``'pcy'``, ``'pies'``)
+    """
+    scores = traj_result['bin_scores']
+    info = traj_result['bin_info']
+    ev = traj_result['explained_variance_ratio'] * 100
+    conds = traj_result['condition_order']
+    bin_size = traj_result['bin_size']
+    cx, cy = f'PC{pc_x}', f'PC{pc_y}'
+    scale = 60.0 if time_unit == 'min' else 1.0
+
+    cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
+    col = dict(_STATE_COLORS)
+    col.update(colors or {})
+    for i, c in enumerate(conds):
+        col.setdefault(c, cycle[i % len(cycle)])
+
+    with_pies = mod_df is not None
+    if not with_pies and figsize == (14, 9.5):
+        figsize = (14, 5.6)
+    fig = plt.figure(figsize=figsize)
+    gs = fig.add_gridspec(3 if with_pies else 1, 2, width_ratios=[1, 1.35],
+                          height_ratios=[5.6, 0.3, 3.4] if with_pies else None)
+    ax = fig.add_subplot(gs[0, 0])
+    gs_ts = gs[0, 1].subgridspec(2, 1, hspace=0.15)
+    ax_x = fig.add_subplot(gs_ts[0])
+    ax_y = fig.add_subplot(gs_ts[1], sharex=ax_x)
+
+    gap = bin_size * 1.5
+    for cond in conds:
+        m = (info['condition'] == cond).values
+        if not m.any():
+            continue
+        t = info.loc[m, 'bin_center_sec'].values
+        x, y = scores.loc[m, cx].values, scores.loc[m, cy].values
+        xs = _smooth_segments(x, t, gap, smooth_bins)
+        ys = _smooth_segments(y, t, gap, smooth_bins)
+        c = col[cond]
+
+        # --- A: trajectory ---
+        ax.scatter(x, y, s=6, color=c, alpha=0.18, edgecolor='none', zorder=1)
+        ax.plot(xs, ys, color=c, lw=2, zorder=3, label=cond.replace('_', ' '))
+        ax.scatter(xs[0], ys[0], s=80, marker='o', color=c, edgecolor='white',
+                   linewidth=1, zorder=5)
+        ax.scatter(xs[-1], ys[-1], s=80, marker='s', color=c, edgecolor='white',
+                   linewidth=1, zorder=5)
+        ok = np.where(~np.isnan(xs[:-1]) & ~np.isnan(xs[1:]))[0]
+        for k in ok[len(ok) // 4::max(len(ok) // 3, 1)][:3]:
+            ax.annotate('', xy=(xs[k + 1], ys[k + 1]), xytext=(xs[k], ys[k]),
+                        arrowprops=dict(arrowstyle='-|>', color=c, lw=1.5,
+                                        mutation_scale=16), zorder=4)
+
+        # --- B: PCs over time ---
+        for a, raw, sm in ((ax_x, x, xs), (ax_y, y, ys)):
+            a.scatter(t / scale, raw, s=4, color=c, alpha=0.18, edgecolor='none')
+            a.plot(t / scale, sm, color=c, lw=1.8)
+
+    ax.set_xlabel(f'{cx}  ({ev[pc_x - 1]:.1f}% var)', fontsize=11)
+    ax.set_ylabel(f'{cy}  ({ev[pc_y - 1]:.1f}% var)', fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False)
+    handles = [Line2D([], [], color=col[c], lw=2, label=c.replace('_', ' ')) for c in conds]
+    handles += [Line2D([], [], marker='o', color='grey', lw=0, markersize=7, label='start'),
+                Line2D([], [], marker='s', color='grey', lw=0, markersize=7, label='end')]
+    ax.legend(handles=handles, fontsize=9, frameon=False)
+    ax.set_title('A  Population state space', loc='left', fontsize=11, fontweight='bold')
+
+    starts = sorted(info.groupby('condition')['bin_center_sec'].min().items(), key=lambda kv: kv[1])
+    for a, name, pct in ((ax_x, cx, ev[pc_x - 1]), (ax_y, cy, ev[pc_y - 1])):
+        for _, s in starts[1:]:
+            a.axvline((s - bin_size / 2) / scale, color='black', ls='--', lw=1)
+        a.axhline(0, color='#BDBDBD', lw=0.6, zorder=0)
+        a.set_ylabel(f'{name}\n({pct:.1f}%)', fontsize=10)
+        a.spines[['top', 'right']].set_visible(False)
+    plt.setp(ax_x.get_xticklabels(), visible=False)
+    ax_y.set_xlabel(f'Time ({time_unit})', fontsize=11)
+    ax_x.set_title('B  Principal components over time', loc='left', fontsize=11,
+                   fontweight='bold')
+
+    # --- C: who drives each PC ---
+    pie_axes = []
+    if with_pies:
+        ax_c = fig.add_subplot(gs[1, :])
+        ax_c.axis('off')
+        n_top = max(1, int(np.ceil(top_frac * traj_result['n_units'])))
+        ax_c.text(0, 0.5, f'C  Response of all units vs. top {top_frac:.0%} loaders '
+                          f'(by |loading|, n = {n_top} per PC)',
+                  transform=ax_c.transAxes, fontsize=11, fontweight='bold',
+                  ha='left', va='center')
+        cat = mod_df.set_index('cluster_id')['category']
+        load = traj_result['unit_loadings']
+        groups = [('All units', load.index)]
+        for pc in (cx, cy):
+            groups.append((f'Top {pc} loaders', load[pc].abs().nlargest(n_top).index))
+        sub = gs[2, :].subgridspec(1, len(groups))
+        for i, (label, ids) in enumerate(groups):
+            ax_p = fig.add_subplot(sub[0, i])
+            _direction_pie(ax_p, cat.reindex(ids).dropna(), label,
+                           legend=(i == len(groups) - 1))
+            pie_axes.append(ax_p)
+
+    note = (f"{traj_result['n_units']} units  |  {bin_size:g} s bins, log rate, "
+            f"z-scored per unit  |  lines = {smooth_bins}-bin moving average")
+    fig.suptitle(f"{title}\n{note}" if title else note, fontsize=11)
+    fig.tight_layout()
+    plt.show()
+    return fig, {'traj': ax, 'pcx': ax_x, 'pcy': ax_y, 'pies': pie_axes}
+
+
+def plot_binned_raster(
+    shanks_data,
+    condition_map,
+    gate_boundaries,
+    condition_order=('baseline', 'post_injury'),
+    time_bin: float = 1.0,
+    clip_pct: float = 99.0,
+    cmap: str = 'Greys',
+    time_unit: str = 'min',
+    figsize: tuple = (12, 6),
+    title: str = None,
+):
+    """Binned spike raster: every unit's spike count per time bin, units
+    sorted by depth (high depth / dorsal at top).
+
+    Covers the same span as
+    :func:`plot_depth_rate_timecourse` (start of the first condition to the
+    end of the last) so the two can be stacked. Condition changes are dashed
+    and named across the top; time outside the conditions (between gates)
+    is shaded.
+
+    Parameters
+    ----------
+    shanks_data : dict
+        Output of :func:`~spine_np.data_loading.load_spikes` (unsplit).
+    condition_map : dict
+        ``{condition: [(start_sec, end_sec), ...]}``.
+    gate_boundaries : dict
+        Output of :func:`~spine_np.conditions.parse_gate_boundaries`.
+    condition_order : sequence of str
+        Conditions to show, in time order.
+    time_bin : float
+        Bin width (s). Default 1.
+    clip_pct : float
+        Colour scale tops out at this percentile of non-zero bin counts, so
+        a few very fast units don't wash out the rest. Default 99.
+    cmap : str
+        Default 'Greys' (darker = more spikes).
+    time_unit : {'min', 's'}
+        Default 'min'.
+    figsize : tuple
+        Default (12, 6).
+    title : str, optional
+        Plot title.
+
+    Returns
+    -------
+    fig, ax
+    """
+    sRate = next(iter(gate_boundaries.values()))['sRate']
+    wins = {c: condition_map[c] for c in condition_order if c in condition_map}
+    t_start = min(s for w in wins.values() for s, _ in w)
+    t_end = max(e for w in wins.values() for _, e in w)
+    edges = np.arange(t_start, t_end + time_bin / 2, time_bin)
+
+    units = sorted(((ud['depth'], cid, ud['spike_times'])
+                    for sh in shanks_data.values() for cid, ud in sh.items()),
+                   key=lambda u: u[0])
+    counts = np.vstack([np.histogram(np.asarray(st, float) / sRate, bins=edges)[0]
+                        for _, _, st in units]).astype(float)
+    depths = np.array([d for d, _, _ in units])
+
+    inside = np.zeros(len(edges) - 1, bool)
+    for w in wins.values():
+        for s, e in w:
+            inside |= (edges[:-1] >= s) & (edges[1:] <= e)
+    counts[:, ~inside] = np.nan
+
+    nz = counts[counts > 0]
+    vmax = max(np.percentile(nz, clip_pct), 2) if len(nz) else 2
+    scale = 60.0 if time_unit == 'min' else 1.0
+
+    fig, ax = plt.subplots(figsize=figsize)
+    cm = plt.get_cmap(cmap).copy()
+    cm.set_bad('#E3E6EA')                       # outside the conditions
+    cm.set_under('white')                       # bins with no spikes
+    # Log colour so one spike is visible and dense firing still saturates
+    from matplotlib.colors import LogNorm
+    shown = np.where(np.isnan(counts), np.nan, np.where(counts > 0, counts, 0.5))
+    mesh = ax.pcolormesh(edges / scale, np.arange(len(units) + 1),
+                         np.ma.masked_invalid(shown), cmap=cm,
+                         norm=LogNorm(vmin=0.8, vmax=vmax),
+                         shading='flat', rasterized=True)
+
+    starts = sorted((w[0][0], c) for c, w in wins.items())
+    for i, (s, c) in enumerate(starts):
+        if i > 0:
+            ax.axvline(s / scale, color='#D7301F', ls='--', lw=1.3)
+        end = starts[i + 1][0] if i + 1 < len(starts) else t_end
+        ax.text((s + end) / 2 / scale, 1.01, c.replace('_', ' '),
+                transform=ax.get_xaxis_transform(), ha='center', va='bottom',
+                fontsize=11, fontweight='bold')
+
+    # Depth ticks: label rows at round depths (rows are depth-sorted units)
+    step = 100 if depths.max() - depths.min() <= 1000 else 500
+    ticks, labels = [], []
+    for d in np.arange(np.ceil(depths.min() / step) * step, depths.max() + 1, step):
+        row = np.searchsorted(depths, d)
+        if not ticks or row - ticks[-1] >= 0.04 * len(units):   # skip crowded labels
+            ticks.append(row)
+            labels.append(f"{d:.0f}")
+    ax.set_yticks(ticks)
+    ax.set_yticklabels(labels)
+    ax.set_ylim(0, len(units))                  # high depth (dorsal) at top
+    ax.set_xlim(edges[0] / scale, edges[-1] / scale)
+    ax.set_xlabel(f"Time ({time_unit})", fontsize=11)
+    ax.set_ylabel(f"Units sorted by depth (µm from tip)\nventral → dorsal", fontsize=11)
+    ax.spines[['top', 'right']].set_visible(False)
+
+    cbar = fig.colorbar(mesh, ax=ax, fraction=0.025, pad=0.02, extend='max')
+    cbar.set_label(f"Spikes per {time_bin:g} s bin", fontsize=10)
+    sub = (f"{len(units)} units  |  {time_bin:g} s bins  |  log colour scale, "
+           f"clipped at the {clip_pct:g}th percentile")
+    fig.suptitle(f"{title}\n{sub}" if title else sub, fontsize=11, y=1.02)
+    plt.show()
+    return fig, ax
+
+
+_GROUP_COLORS = ['#3F3F46', '#2166AC', '#B2182B', '#1B7837', '#762A83']
+
+
+def plot_baseline_activity_comparison(
+    activity_df,
+    groups: dict,
+    colors: dict = None,
+    active_hz: float = 0.1,
+    point_size: float = 9,
+    seed: int = 0,
+    figsize: tuple = (10, 4.8),
+    title: str = None,
+):
+    """Baseline activity of the units active at baseline, per recording,
+    grouped (e.g. by anaesthetic).
+
+    Only units firing above ``active_hz`` in the baseline window are used;
+    silent units and the total number of units in the sort are ignored.
+    Every recording is drawn separately, so the number of animals behind
+    each group stays visible.
+
+    A: firing rate of each active unit (log scale), with a box for the
+       median and quartiles.
+    B: number of active units.
+
+    Parameters
+    ----------
+    activity_df : pd.DataFrame
+        Concatenated outputs of
+        :func:`~spine_np.analysis.compute_baseline_activity`, with a
+        ``dataset`` column.
+    groups : dict
+        ``{group_name: [dataset, ...]}``, e.g.
+        ``{'Urethane': ['001', '004'], 'Isoflurane': ['003']}``. Sets the
+        order left to right.
+    colors : dict, optional
+        ``{group_name: colour}``. Default: a fixed palette.
+    active_hz : float
+        A unit counts as active if its baseline rate exceeds this. Default
+        0.1 Hz.
+    point_size : float
+        Marker size in panel A. Default 9.
+    seed : int
+        Seed for the horizontal jitter in panel A. Default 0.
+    figsize : tuple
+        Default (10, 4.8).
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig, axes
+    """
+    if colors is None:
+        colors = {g: _GROUP_COLORS[i % len(_GROUP_COLORS)] for i, g in enumerate(groups)}
+    order = [(g, ds) for g, members in groups.items() for ds in members]
+    x = np.arange(len(order))
+    rng = np.random.default_rng(seed)
+
+    per_rec = []
+    for g, ds in order:
+        r = activity_df.loc[activity_df['dataset'] == ds, 'rate_hz'].values
+        r = r[r > active_hz]
+        per_rec.append(dict(group=g, dataset=ds, rates=r, n=len(r)))
+
+    fig, (ax_a, ax_b) = plt.subplots(
+        1, 2, figsize=figsize, gridspec_kw={'width_ratios': [1.6, 1]})
+
+    # --- A: rates of active units ---
+    for xi, rec in zip(x, per_rec):
+        c = colors[rec['group']]
+        ax_a.scatter(xi + rng.uniform(-0.28, 0.28, rec['n']), rec['rates'], s=point_size,
+                     color=c, alpha=0.5, edgecolor='none', zorder=2)
+        if rec['n']:
+            q1, med, q3 = np.percentile(rec['rates'], [25, 50, 75])
+            ax_a.plot([xi - 0.33, xi + 0.33], [med, med], color='black', lw=2, zorder=3)
+            ax_a.add_patch(mpatches.Rectangle((xi - 0.33, q1), 0.66, q3 - q1, fill=False,
+                                              edgecolor='black', lw=1, zorder=3))
+            ax_a.text(xi + 0.36, med, f"{med:.2g}", va='center', fontsize=8)
+    ax_a.set_yscale('log')
+    ax_a.set_ylabel('Baseline firing rate (Hz, log scale)', fontsize=10)
+    ax_a.set_title('A  Firing rate of active units', loc='left', fontsize=11, fontweight='bold')
+
+    # --- B: number of active units ---
+    counts = [rec['n'] for rec in per_rec]
+    ax_b.bar(x, counts, color=[colors[rec['group']] for rec in per_rec], width=0.65)
+    for xi, v in zip(x, counts):
+        ax_b.text(xi, v, f"{v}", ha='center', va='bottom', fontsize=9)
+    ax_b.set_ylabel('Active units', fontsize=10)
+    ax_b.margins(y=0.12)
+    ax_b.set_title('B  Number of active units', loc='left', fontsize=11, fontweight='bold')
+
+    for ax in (ax_a, ax_b):
+        ax.set_xticks(x)
+        ax.set_xticklabels([rec['dataset'] for rec in per_rec], fontsize=10)
+        ax.set_xlim(-0.6, len(order) - 0.4)
+        ax.spines[['top', 'right']].set_visible(False)
+
+    fig.legend(handles=[mpatches.Patch(color=colors[g], label=f"{g} ({len(m)} recording{'s' if len(m) != 1 else ''})")
+                        for g, m in groups.items()],
+               loc='lower center', ncol=len(groups), frameon=False, fontsize=10,
+               bbox_to_anchor=(0.5, -0.04))
+    note = f"units active at baseline (> {active_hz:g} Hz)  |  whole baseline window per recording"
+    fig.suptitle(f"{title}\n{note}" if title else note, fontsize=11)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    plt.show()
+    return fig, (ax_a, ax_b)

@@ -20,8 +20,18 @@ from .firing_rate import (
     plot_population_trajectory,
     plot_unit_pca,
     plot_pca_loadings,
+    plot_pc_on_probe,
+    plot_evoked_raster,
+    plot_depth_rate_timecourse,
+    plot_unit_modulation,
+    plot_modulation_summary,
+    plot_sorter_drift,
+    plot_state_space,
+    plot_binned_raster,
+    plot_baseline_activity_comparison,
 )
-from .waveforms import plot_example_waveforms
+from .waveforms import (plot_example_waveforms, plot_waveform_stability,
+                        plot_waveform_stability_summary)
 from .isi import plot_isi_stats, plot_population_acg
 
 __all__ = [
@@ -47,8 +57,19 @@ __all__ = [
     'plot_population_trajectory',
     'plot_unit_pca',
     'plot_pca_loadings',
+    'plot_pc_on_probe',
+    'plot_evoked_raster',
+    'plot_depth_rate_timecourse',
+    'plot_unit_modulation',
+    'plot_modulation_summary',
+    'plot_sorter_drift',
+    'plot_state_space',
+    'plot_binned_raster',
+    'plot_baseline_activity_comparison',
     # waveforms
     'plot_example_waveforms',
+    'plot_waveform_stability',
+    'plot_waveform_stability_summary',
     # ISI / burst
     'plot_isi_stats',
     'plot_population_acg',

@@ -27,3 +27,6 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Figure exports for the F31 (kept local)
+F31 figures/
